@@ -1,9 +1,9 @@
 # Hive
 
 
-> **Migration notice (12 Nov 2026):** `unclehowell/cedwyn` is being phased out. Every agent must read and follow [migration-control issue #27](https://github.com/unclehowell/cedwyn-hive/issues/27) before related work. Hive's source remains this `cedwyn-hive` repository; webapps belong in their own repositories. The estate-wide platform build and authoritative catalogue/data source still need separate successor homes. Do not add new central-repo dependencies or perform any purge/cutover action until issue #27's acceptance gates are proved.
+> **Current source-of-truth note (29 November 2026):** this repository's `main` branch is the canonical source for the Hive application. The estate-wide platform build, shared runtime, registry and central catalogue are maintained in `unclehowell/bucklerfamily-estate`. Read [migration-control issue #27](https://github.com/unclehowell/cedwyn-hive/issues/27) before any repository-retirement or production-cutover work; this note does not authorise either.
 
-The Hive webapp of [cedwyn.bucklerfamily.estate](https://cedwyn.bucklerfamily.estate/hive/), in its own repository.
+The Hive webapp served at [https://bucklerfamily.estate/hive/](https://bucklerfamily.estate/hive/), in its own repository.
 
 It was split out of `unclehowell/cedwyn` (branch `hive`) on 5 Nov 2026, because that repository holds about 290 branches
 (~43 GB with history) and a job on one webapp should never need the rest. This repository is a few MB
@@ -15,16 +15,18 @@ It was split out of `unclehowell/cedwyn` (branch `hive`) on 5 Nov 2026, because 
 git clone --depth 1 https://github.com/unclehowell/cedwyn-hive.git
 ```
 
-## Where to send changes (read this first)
+## Where to send changes
 
-`split-repos.json` on `unclehowell/cedwyn` main sets the mode:
+The active `split-repos.json` in `unclehowell/bucklerfamily-estate/main` lists Hive as `mode: split-repo` and `deploy: repo`. The production site build reads this repository's `main` branch directly for `/hive/`.
 
-- **split-repo (current):** the live `split-repos.json` manifest sets Hive to `"mode": "split-repo", "deploy": "repo"`.
-  This repository's `main` branch is the source. Send pull requests here; do not edit the legacy `hive` branch in
-  `unclehowell/cedwyn`. The estate build reads this dedicated repository directly and fails closed if it cannot
-  produce the page. The legacy branch is retained for compatibility, not as an alternate source.
+1. Make Hive application changes on a feature branch in this repository.
+2. Open a pull request into this repository's `main`.
+3. Use the Cloudflare Pages branch preview and the repository's required checks before merge.
+4. After merge, the estate build assembles `/hive/` directly from this repository's `main`; publishing does not depend on copying files into the historical `hive` branch.
 
-`SPLIT.json` records the source commit of the last copy. The app's own notes, if the branch had any, are in `APP-README.md`.
+Do not send application changes to the historical branch. Site-wide registry, shared runtime, central catalogue and build/release changes belong in `unclehowell/bucklerfamily-estate`.
+
+`SPLIT.json` records the original split/copy provenance from 5 November 2026. It is not the active source-of-truth pointer while the root manifest says `deploy: repo`.
 
 ## Previews
 
