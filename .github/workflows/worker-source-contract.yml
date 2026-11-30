@@ -37,3 +37,18 @@ jobs:
         run: node --test test/hive-source-contract.test.mjs worker/test/hive-public-queue.test.mjs
       - name: Adapter module syntax check
         run: node --input-type=module --check < .worker-build/ghf-watch/hive-public-queue.js
+      - name: Read-only live preview queue smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 4 --retry-all-errors --max-time 25 \
+            https://ghf-watch-pr-15.righteous.workers.dev/jobs.json > /tmp/hive-preview-jobs.json
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const d = JSON.parse(fs.readFileSync("/tmp/hive-preview-jobs.json", "utf8"));
+            if (d.schema !== "hive_public_jobs/v1" || d.error) throw new Error("preview queue unavailable: " + (d.error || d.schema));
+            const issue = (d.jobs || []).find(x => x.id === "unclehowell/cedwyn-hive#11");
+            if (!issue) throw new Error("public smoke issue #11 missing from GitHub queue");
+            if (issue.hubspot_url !== null || Object.hasOwn(issue, "body")) throw new Error("private/issue-body field crossed the public queue boundary");
+            console.log("preview queue OK; public issue found; private fields absent");
+          '
