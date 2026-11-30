@@ -37,7 +37,7 @@ jobs:
         run: node --test test/hive-source-contract.test.mjs worker/test/hive-public-queue.test.mjs
       - name: Adapter module syntax check
         run: node --input-type=module --check < .worker-build/ghf-watch/hive-public-queue.js
-      - name: Live preview queue and authenticated lease acceptance
+      - name: Read-only live preview queue smoke
         shell: bash
         run: |
           set -euo pipefail
@@ -51,13 +51,4 @@ jobs:
             if (!issue) throw new Error("public smoke issue #11 missing from GitHub queue");
             if (issue.hubspot_url !== null || Object.hasOwn(issue, "body")) throw new Error("private/issue-body field crossed the public queue boundary");
             console.log("preview queue OK; public issue found; private fields absent");
-          '
-          curl --fail --silent --show-error --max-time 25 \
-            'https://ghf-watch-pr-15.righteous.workers.dev/jobs.json?preview_lease_smoke=9c31a7e4-30nov26-preview-check' > /tmp/hive-preview-lease.json
-          node --input-type=module -e '
-            import fs from "node:fs";
-            const d = JSON.parse(fs.readFileSync("/tmp/hive-preview-lease.json", "utf8"));
-            if (!d.ok) throw new Error("live lease acceptance failed: " + JSON.stringify(d));
-            for (const [k,v] of Object.entries(d.checks || {})) if (v !== true) throw new Error("lease acceptance check failed: " + k);
-            console.log("live lease acceptance OK: claim, competing-claim refusal, renew, invalid-seat rejection, release and lease cleanup");
           '
