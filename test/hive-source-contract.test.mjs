@@ -77,3 +77,21 @@ test("Hive public board exposes pseudonymous workflow metadata only", async () =
   assert.doesNotMatch(source, /context: d\.context/);
   assert.doesNotMatch(source, /record: d\.record/);
 });
+
+
+test("public project queue fails closed without HIVE_QUEUE and keeps HubSpot out of the public job API", async () => {
+  const source = await read("worker/index.js");
+  const join = await read("hive/JOIN.md");
+  assert.ok(source.includes('schema: "hive_public_jobs/v1"'));
+  assert.ok(source.includes("public project work is disabled"));
+  assert.ok(source.includes("legacy HubSpot task-id claims are disabled"));
+  assert.ok(source.includes("hive_claim_job"));
+  assert.ok(source.includes("hive_renew_job"));
+  assert.ok(source.includes("hive_release_job"));
+  assert.doesNotMatch(source, /JOB_INDEX_URL|JOB_BRIDGE|jobClaimTool|hubspot_url/);
+  assert.ok(source.includes('required:["task_id","agent","seat_token"]'));
+  assert.ok(source.includes('authorization="Bearer "+t'));
+  assert.match(join, /Public project queue and private correspondence separation/);
+  assert.match(join, /No legacy fallback/);
+  assert.match(join, /owner\/repository#number/);
+});
