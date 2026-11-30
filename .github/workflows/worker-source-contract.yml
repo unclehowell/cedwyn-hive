@@ -52,8 +52,15 @@ jobs:
             if (issue.hubspot_url !== null || Object.hasOwn(issue, "body")) throw new Error("private/issue-body field crossed the public queue boundary");
             console.log("preview queue OK; public issue found; private fields absent");
           '
+          curl --fail --silent --show-error --max-time 25 \
+            https://ghf-watch-pr-15.righteous.workers.dev/preview/queue-lease-smoke-20261130-9c31a7e4 > /tmp/hive-preview-route.json
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const d = JSON.parse(fs.readFileSync("/tmp/hive-preview-route.json", "utf8"));
+            if (!d.ok || d.preview_route !== "lease-acceptance") throw new Error("preview route not active: " + JSON.stringify(d));
+          '
           curl --fail --silent --show-error --max-time 25 -X POST -H 'content-type: application/json' -d '{}' \
-            https://ghf-watch-pr-15.righteous.workers.dev/__queue-lease-smoke-20261130-9c31a7e4 > /tmp/hive-preview-lease.json
+            https://ghf-watch-pr-15.righteous.workers.dev/preview/queue-lease-smoke-20261130-9c31a7e4 > /tmp/hive-preview-lease.json
           node --input-type=module -e '
             import fs from "node:fs";
             const d = JSON.parse(fs.readFileSync("/tmp/hive-preview-lease.json", "utf8"));
