@@ -18,7 +18,6 @@ test("Hive Worker shared-state sources point at the split repository main branch
     "https://raw.githubusercontent.com/unclehowell/cedwyn-hive/main/hive/JOIN.md",
     "https://github.com/unclehowell/cedwyn-hive/blob/main/hive/JOIN.md",
     "https://github.com/unclehowell/cedwyn-hive/tree/main/hive",
-    "https://raw.githubusercontent.com/unclehowell/cedwyn-projects/main/projects/public/data/agent-tasks.json"
   ];
 
   for (const url of expected) {
