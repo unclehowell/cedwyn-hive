@@ -14,7 +14,7 @@
     { "tag": "v1", "new_sqlite_classes": ["IssueLease"] }
   ],
   "vars": {
-    "PUBLIC_REPOS": "unclehowell/cedwyn,unclehowell/cedwyn-hive,unclehowell/cedwyn-tithe-h3"
+    "PUBLIC_REPOS": "unclehowell/bucklerfamily-estate,unclehowell/cedwyn-hive,unclehowell/cedwyn-projects,unclehowell/cedwyn-tithe-h3"
   },
   "observability": {
     "enabled": true,
