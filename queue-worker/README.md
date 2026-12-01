@@ -1,10 +1,10 @@
 # Isolated GitHub Issues queue Worker
 
-This is a replacement pilot for the HubSpot-derived Hive queue. It is intentionally a separate Worker, not a change to the production `ghf-watch` runtime.
+This is a separate Worker for the public GitHub Issues queue. It does not share state with the private HubSpot draft workflow.
 
 ## Public issue contract
 
-Only open GitHub issues in the configured repository allowlist that carry the explicit `hive:public` label are discoverable/claimable. The pilot defaults to the central Cedwyn repo, Hive repo and Tithe H3 repo. Expand the allowlist only after repository-specific public-safety review. It returns a strict metadata allowlist: repository, issue number, title, public URL, state, priority labels, labels, assignee logins and timestamps. Issue bodies, comments, user profile data, HubSpot IDs and correspondence are never returned or stored.
+Only open GitHub issues in the configured repository allowlist that carry the explicit `hive:public` label are discoverable/claimable. The production allowlist is `unclehowell/bucklerfamily-estate`, `unclehowell/cedwyn-hive`, `unclehowell/cedwyn-projects` and `unclehowell/cedwyn-tithe-h3`. The retiring central `unclehowell/cedwyn` repository is excluded. Expand the allowlist only after repository-specific public-safety review. It returns a strict metadata allowlist: repository, issue number, title, public URL, state, priority labels, labels, assignee logins and timestamps. Issue bodies, comments, user profile data, HubSpot IDs and correspondence are never returned or stored.
 
 ## Lease contract
 
@@ -26,4 +26,4 @@ The API allows CORS only from HTTPS origins on bucklerfamily.estate and its subd
 
 When the repository has CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID Actions secrets, a PR deploys a separate Worker named cedwyn-hive-queue-pr-N, with its own Durable Object namespace; PR close deletes that Worker. If those secrets are absent, CI still runs unit tests and Wrangler dry-run but skips deployment and cleanup. The PR #16 preview on 6 November 2026 was deployed manually through the Cloudflare connection because the GitHub Actions secrets are absent. It does not bind to the live watch Worker or its KV namespace. No production domain, route, Worker, HubSpot record or existing KV key is changed by this pilot.
 
-The pilot is not wired into the live Hive UI, WebMCP or JOIN contract. That integration is a later step after API smoke tests, multi-agent lease contention tests, repository allowlist review and explicit production approval.
+The live Hive adapter targets this queue service through the `HIVE_QUEUE` service binding. Public discovery is metadata-only; lease mutations require an individual seat bearer credential plus the internal service token. Production activation and rollback evidence are recorded separately from previews.
