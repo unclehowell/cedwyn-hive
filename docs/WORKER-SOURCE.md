@@ -14,7 +14,7 @@ The Worker must read all Hive state from `unclehowell/cedwyn-hive@main`, folder 
 
 The central estate platform/build and catalogue source is `unclehowell/bucklerfamily-estate` (main); each split webapp remains in its dedicated repository. Hive state is served from `unclehowell/cedwyn-hive` (main, `hive/`). Active Worker fallbacks, the generated join contract and embedded agent instructions must name the correct successor for the data they read. The retired `unclehowell/cedwyn@hive` paths must not be used for current Hive state.
 
-The Worker now contains an optional `HIVE_QUEUE` service-binding adapter for public GitHub Issues. When that binding is present, its MCP/WebMCP job tools call the separate GitHub queue Worker and expose distinct claim, renew and release operations. With no binding, the current HubSpot-derived queue remains the compatibility fallback. The adapter does not configure a binding or token and does not change production by itself. Private email drafts and correspondence remain in HubSpot; no HubSpot bodies, CRM identifiers, private correspondence or recipients may enter the public queue.
+The Worker now contains an optional `HIVE_QUEUE` service-binding adapter for public GitHub Issues. When that binding is present, its MCP/WebMCP job tools call the separate GitHub queue Worker and expose distinct claim, renew and release operations. With no binding, the public project queue is disabled and fails closed; no HubSpot/CRM task-index or legacy KV fallback is permitted. The adapter does not configure a binding or token and does not change production by itself. Private email drafts and correspondence remain in HubSpot; no HubSpot bodies, CRM identifiers, private correspondence or recipients may enter the public queue.
 
 ## Historical runtime parity and deployment boundary
 
@@ -24,7 +24,7 @@ The running Worker imports `./seed.txt`, `./pipeline.txt` and `./hive-public-que
 
 The GitHub Actions workflow tests packaging, Worker syntax and the source contract. It does **not** upload a Worker. A Cloudflare Pages preview is not a preview of the separate `ghf-watch` Worker runtime.
 
-Before changing the live Worker, formalise and validate the separate Worker deployment configuration, all existing bindings, an isolated non-production Worker preview, route/MCP acceptance tests and production cutover. Preserve the current production service binding and traffic until those checks pass. Do not report the Worker as deployed or the Hive job queue as migrated on the strength of a source commit or Pages preview.
+The production queue is a separate `cedwyn-hive-github-queue` Worker using a new SQLite Durable Object namespace. It is not a D1/KV/R2 migration and does not share the existing `WATCH` KV namespace. Attach it to `ghf-watch` only after service health and authenticated claim/renew/release contention tests pass. Before cutover, record the old Worker deployment version, its source/settings/route fingerprint and a proven restore path. Do not claim production migration on the strength of a source commit or Pages preview alone.
 
 
 ## Separate deployed Hive JOIN Worker
