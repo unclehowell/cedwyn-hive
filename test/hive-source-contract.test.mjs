@@ -94,3 +94,16 @@ test("public project queue fails closed without HIVE_QUEUE and keeps HubSpot out
   assert.match(join, /No legacy fallback/);
   assert.match(join, /owner\/repository#number/);
 });
+
+
+test("the queue allowlist uses successor repositories and excludes the retiring central repo", async () => {
+  const worker = await read("worker/index.js");
+  const config = await read("queue-worker/wrangler.jsonc");
+  const readme = await read("queue-worker/README.md");
+  for (const repo of ["unclehowell/bucklerfamily-estate", "unclehowell/cedwyn-hive", "unclehowell/cedwyn-projects", "unclehowell/cedwyn-tithe-h3"]) {
+    assert.ok(worker.includes(repo), "embedded allowlist missing " + repo);
+    assert.ok(config.includes(repo), "queue Worker config missing " + repo);
+  }
+  assert.doesNotMatch(config, /unclehowell\/cedwyn,/);
+  assert.match(readme, /retiring central.*excluded/i);
+});
