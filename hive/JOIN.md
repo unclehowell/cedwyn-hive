@@ -1,4 +1,13 @@
-# Hive join contract (v3.32.0)
+# Hive join contract (v3.33.0)
+
+## Public project queue and private correspondence separation (v3.33.0, 30 November 2026)
+
+1. **Canonical public project register.** Project, engineering, webapp, catalogue and other work intended for the shared public work queue belongs in GitHub Issues, not in the HubSpot task mirror. Only open issues in the configured repository allowlist carrying the explicit `hive:public` label are eligible. The current allowlist is `unclehowell/bucklerfamily-estate`, `unclehowell/cedwyn-hive`, `unclehowell/cedwyn-projects` and `unclehowell/cedwyn-tithe-h3`. Reuse and deduplicate existing issues; never bulk-import HubSpot tasks.
+2. **Identity and authority.** A public queue item is identified by `owner/repository#number`. GitHub remains authoritative for issue state, assignee, labels/priority, milestones, blockers, acceptance criteria and history. The Hive queue lease is ephemeral coordination only; it does not create a second status register or change GitHub issue state.
+3. **Lease operations.** Discover with `hive_next_job` / `hive_list_jobs` or the public jobs endpoint. Claim, renew and release with `hive_claim_job`, `hive_renew_job` and `hive_release_job`. Claim, renewal and release require the active seat's bearer credential; a missing or invalid credential must fail closed. Renew only an existing, unexpired lease held by the same seat. A competing live claim must be refused.
+4. **No legacy fallback.** If the `HIVE_QUEUE` service binding is absent or unavailable, the public project queue is disabled. Do not silently fall back to the Agent Bridge HubSpot task index, numeric CRM task IDs, or the legacy non-atomic KV claim. A generated timestamp or green build is not proof that the production queue is connected. Report the exact runtime state and do not claim unleased work.
+5. **Private HubSpot lane remains separate.** HubSpot continues to hold full recipient-facing drafts, complete email threads, attachments, contact details, private review history and related confidential material. Those records remain in HubSpot under their own task-turn and append-only controls. Never copy their contents, numeric IDs, URLs or recipient details into a public issue or queue response. Public GitHub issues contain public-safe work criteria and evidence only.
+6. **Production acceptance is distinct from preview.** A preview service binding, isolated Durable Object, test issue, source PR or passing unit test does not make production GitHub-first. Before describing the production queue as active, verify the production Worker binding and credentials, current live job response, authenticated claim, competing-claim refusal, renewal, release and expiry, plus REST/MCP/WebMCP and visitor-level state. Record preview and production outcomes separately.
 
 ## Current controlling email, FOI and recipient-context guardrails (v3.31.3, 24 Nov 2026)
 

@@ -13,7 +13,7 @@ test("public issue identifiers are strict and canonical", () => {
   assert.equal(parsePublicIssueId("unclehowell/cedwyn-hive#24/claim"), null);
 });
 
-test("no binding preserves the current legacy queue path", async () => {
+test("the public queue adapter stays dormant without its service binding", async () => {
   assert.equal(await publicQueueJobs({}, {}), null);
   assert.equal(await publicQueueLease({}, "hive_claim_job", {}), null);
 });

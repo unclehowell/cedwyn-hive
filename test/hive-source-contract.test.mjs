@@ -18,7 +18,6 @@ test("Hive Worker shared-state sources point at the split repository main branch
     "https://raw.githubusercontent.com/unclehowell/cedwyn-hive/main/hive/JOIN.md",
     "https://github.com/unclehowell/cedwyn-hive/blob/main/hive/JOIN.md",
     "https://github.com/unclehowell/cedwyn-hive/tree/main/hive",
-    "https://raw.githubusercontent.com/unclehowell/cedwyn-projects/main/projects/public/data/agent-tasks.json"
   ];
 
   for (const url of expected) {
@@ -76,4 +75,35 @@ test("Hive public board exposes pseudonymous workflow metadata only", async () =
   assert.doesNotMatch(source, /href="\/context\/\$\{encodeURIComponent\(r\.draft\)\}"/);
   assert.doesNotMatch(source, /context: d\.context/);
   assert.doesNotMatch(source, /record: d\.record/);
+});
+
+
+test("public project queue fails closed without HIVE_QUEUE and keeps HubSpot out of the public job API", async () => {
+  const source = await read("worker/index.js");
+  const join = await read("hive/JOIN.md");
+  assert.ok(source.includes('schema: "hive_public_jobs/v1"'));
+  assert.ok(source.includes("public project work is disabled"));
+  assert.ok(source.includes("legacy HubSpot task-id claims are disabled"));
+  assert.ok(source.includes("hive_claim_job"));
+  assert.ok(source.includes("hive_renew_job"));
+  assert.ok(source.includes("hive_release_job"));
+  assert.doesNotMatch(source, /JOB_INDEX_URL|JOB_BRIDGE|jobClaimTool|hubspot_url/);
+  assert.ok(source.includes('required:["task_id","agent","seat_token"]'));
+  assert.ok(source.includes('authorization="Bearer "+t'));
+  assert.match(join, /Public project queue and private correspondence separation/);
+  assert.match(join, /No legacy fallback/);
+  assert.match(join, /owner\/repository#number/);
+});
+
+
+test("the queue allowlist uses successor repositories and excludes the retiring central repo", async () => {
+  const worker = await read("worker/index.js");
+  const config = await read("queue-worker/wrangler.jsonc");
+  const readme = await read("queue-worker/README.md");
+  for (const repo of ["unclehowell/bucklerfamily-estate", "unclehowell/cedwyn-hive", "unclehowell/cedwyn-projects", "unclehowell/cedwyn-tithe-h3"]) {
+    assert.ok(worker.includes(repo), "embedded allowlist missing " + repo);
+    assert.ok(config.includes(repo), "queue Worker config missing " + repo);
+  }
+  assert.doesNotMatch(config, /unclehowell\/cedwyn,/);
+  assert.match(readme, /retiring central.*excluded/i);
 });
