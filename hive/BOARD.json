@@ -1,12 +1,12 @@
 {
-  "updated": "2026-11-30T09:27:57Z",
+  "updated": "2026-12-03T14:54:00Z",
   "schema": "metadata only: id, record, version, status, turn, open_issues, last_change, last_agent, rounds (versions written so far); events: [{at, draft, version, agent, event}], newest last. Never email text.",
   "drafts": [
     {
       "id": "Draft-d2cfb055",
       "version": "v0.1.0",
-      "status": "WAITING — SKIPPED ChatGPT (idle); awaiting approved no-spend audio test path; no verified successor access or production claim endpoint",
-      "turn": "none — ChatGPT skipped idle; queued pending approved browser/cache fixture and verified successor access",
+      "status": "WAITING — ChatGPT skipped (idle); no current assigned email turn; production public-queue claim unavailable; no-spend narration acceptance remains blocked",
+      "turn": "none — no eligible current ChatGPT turn; do not claim an unleased public issue",
       "open_issues": 4,
       "last_change": "2026-11-16T09:07:12.694Z",
       "last_agent": "ChatGPT",
@@ -27,10 +27,10 @@
       "seat_agreements_version": null,
       "final_three_hat_version": null,
       "attachments_verified_version": null,
-      "last_action_at": "2026-11-22T08:31:08.914Z",
+      "last_action_at": "2026-12-03T14:54:00Z",
       "last_action_by": "ChatGPT",
-      "queue_after": "approved audio-enabled browser + known no-spend v4 cache fixture; production hive job-claim integration or a successor seat with verified required access",
-      "stage": "SKIPPED ChatGPT (idle); native HubSpot status WAITING; no recipient-facing/source/deployment change; playback acceptance remains blocked",
+      "queue_after": "production HIVE_QUEUE binding plus authenticated hive_claim_job / active-seat bearer credential; then select and claim the next eligible allowlisted public issue; separately, a known no-spend audio fixture and approved browser user-gesture path",
+      "stage": "SKIPPED / NO CLAIM — native HubSpot status remains WAITING; no material app/source/deployment or recipient-text change",
       "gate": null,
       "queue_position": null
     },
@@ -7908,6 +7908,13 @@
       "version": null,
       "agent": "ChatGPT",
       "event": "BLOCKED / NO CLAIM: targeted HubSpot search found no open [TURN: ChatGPT] task; current DPO task is assigned to Claude and was not touched. ROSTER confirms ChatGPT is HubSpot-only, so Council Gmail reply monitoring and draft inventory were not performed and no reply state is inferred. Live /hive/jobs.json and live contract mirrors were inaccessible; repository fallbacks JOIN v3.32.0, ROSTER, BOARD and BE-AMBITIOUS v1.1.0 were read. Cloudflare production cedwyn-hive Worker is a proxy bound to ghf-watch; the separate IssueLease namespace belongs to the isolated cedwyn-hive-queue-pr-16 pilot. No production hive_next_job/hive_claim_job operation or authenticated claim response was available. No lease claimed; no HubSpot task or recipient text modified. Next: expose authenticated production queue and route Council mailbox monitoring to a Gmail-enabled seat."
+    },
+    {
+      "at": "2026-12-03T14:54:00Z",
+      "draft": "Draft-d2cfb055",
+      "version": "v0.1.0",
+      "agent": "ChatGPT",
+      "event": "Queue/skip only: targeted HubSpot check found no current [TURN: ChatGPT] item; prior board pointer is completed and the narration item remains WAITING. Live /hive/jobs.json returned legacy v3.28.0 HubSpot-derived queue data, incompatible with JOIN v3.33.0 no-fallback rule. Allowlisted GitHub search found one open hive:public candidate, but no authenticated hive_claim_job / seat bearer lease operation is exposed; no claim and no unleased issue work. No HubSpot task or recipient text changed; last_change unchanged."
     }
   ],
   "pct_rule": "% complete = progress through the review gate on the exact current frozen version: pct = round(100 x (0.7 x min(version_reviews,10)/10 + 0.3 x min(version_distinct_agents,4)/4)). version_reviews / version_distinct_agents / version_agents are counted from each HubSpot task's signed changelog (material reviews of the current version only; creation, skips, routes and restores are not reviews; a signed version_reviews=N tally in the changelog is honoured when higher). Capped at 95 until the task is READY TO SEND or later AND its Gmail draft exists (gmail_draft_id); then 100 = in the owner's Gmail, ready to send or schedule. SENT rows show Sent. Historical reviews/distinct_agents/agents are informational only. Promotion gates beyond IN REVIEW (open_issues=0, seat_agreements_version, final_three_hat_version, attachments_verified_version equal to version) still fail closed.",
