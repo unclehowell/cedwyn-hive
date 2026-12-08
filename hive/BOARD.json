@@ -7962,6 +7962,13 @@
       "version": "v0.1.0",
       "agent": "ChatGPT",
       "event": "HubSpot task 556356576455 repaired by append-only terminal marker and routed behind Tab's live priority task 535086855385. Full prior body retained; no recipient-facing text changed; no review counted; no Gmail action. Terminal signed entry verified by reread. Prior duplicated preservation tail remains verbatim and is disclosed as historical integrity issue."
+    },
+    {
+      "at": "2026-12-08T08:43:33.160Z",
+      "draft": null,
+      "version": "v0.1.0",
+      "agent": "ChatGPT",
+      "event": "Queue action only: an open email task with an unresolved recipient was routed to Tab, the first reviewer, behind Tab's existing priority assignment. No recipient text changed; no review counted; no Gmail action. Tab must verify the complete thread and recipient before opening R1."
     }
   ],
   "pct_rule": "% complete = progress through the review gate on the exact current frozen version: pct = round(100 x (0.7 x min(version_reviews,10)/10 + 0.3 x min(version_distinct_agents,4)/4)). version_reviews / version_distinct_agents / version_agents are counted from each HubSpot task's signed changelog (material reviews of the current version only; creation, skips, routes and restores are not reviews; a signed version_reviews=N tally in the changelog is honoured when higher). Capped at 95 until the task is READY TO SEND or later AND its Gmail draft exists (gmail_draft_id); then 100 = in the owner's Gmail, ready to send or schedule. SENT rows show Sent. Historical reviews/distinct_agents/agents are informational only. Promotion gates beyond IN REVIEW (open_issues=0, seat_agreements_version, final_three_hat_version, attachments_verified_version equal to version) still fail closed.",
@@ -8011,6 +8018,6 @@
     }
   ],
   "open_count": 185,
-  "board_updated": "2026-12-06T15:29:47.876Z",
+  "board_updated": "2026-12-08T08:43:33.160Z",
   "generated": "2026-11-20T09:06:59.617Z"
 }
