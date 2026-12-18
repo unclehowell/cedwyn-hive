@@ -1,0 +1,46 @@
+name: Swarm MCP tests
+
+on:
+  pull_request:
+    paths:
+      - 'worker/swarm.js'
+      - 'worker/swarm-entry.js'
+      - 'worker/test/swarm.test.mjs'
+      - 'scripts/package-worker.mjs'
+      - 'docs/SWARM.md'
+      - '.github/workflows/swarm-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'worker/swarm.js'
+      - 'worker/swarm-entry.js'
+      - 'worker/test/swarm.test.mjs'
+      - 'scripts/package-worker.mjs'
+      - 'docs/SWARM.md'
+      - '.github/workflows/swarm-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  swarm-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Swarm tool tests
+        run: node --test worker/test/swarm.test.mjs
+      - name: Swarm module syntax
+        run: node --input-type=module --check < worker/swarm.js
+      - name: Swarm entry syntax
+        run: node --input-type=module --check < worker/swarm-entry.js
+      - name: Worker package builds with the swarm entry
+        run: node scripts/package-worker.mjs
+      - name: Packaged files present
+        run: |
+          test -f .worker-build/ghf-watch/swarm.js
+          test -f .worker-build/ghf-watch/swarm-entry.js
+          test -f .worker-build/ghf-watch/index.js
