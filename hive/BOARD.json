@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-14T17:45:00Z",
+  "updated": "2026-12-21T08:51:00Z",
   "schema": "metadata only: id, record, version, status, turn, open_issues, last_change, last_agent, rounds (versions written so far); events: [{at, draft, version, agent, event}], newest last. Never email text.",
   "drafts": [
     {
@@ -7511,6 +7511,39 @@
       "last_action_by": "ChatGPT",
       "queue_after": "Tab priority assignment 535086855385; then Tab R1",
       "stage": "QUEUED / STRUCTURAL REPAIR ONLY — no recipient-text change; no review counted",
+      "gate": null,
+      "queue_position": null
+    },
+    {
+      "id": "Draft-20261221-085100",
+      "record": "Email draft",
+      "version": "v0.0.1",
+      "status": "SKIPPED ChatGPT (idle; not a review); queued behind Tab priority assignment",
+      "turn": "Tab",
+      "open_issues": null,
+      "last_change": "2026-12-20T11:26:22.824Z",
+      "last_agent": "ChatGPT",
+      "rounds": 0,
+      "tier": "working",
+      "tier_since": "2026-12-21T08:51:00Z",
+      "gmail_draft_id": null,
+      "sent_at": null,
+      "archive_url": null,
+      "sent_version": null,
+      "pct": 0,
+      "reviews": 0,
+      "distinct_agents": 0,
+      "agents": [],
+      "version_reviews": 0,
+      "version_distinct_agents": 0,
+      "version_agents": [],
+      "seat_agreements_version": null,
+      "final_three_hat_version": null,
+      "attachments_verified_version": null,
+      "last_action_at": "2026-12-21T08:51:00Z",
+      "last_action_by": "ChatGPT",
+      "queue_after": "Tab priority assignment",
+      "stage": "SKIPPED / QUEUED — no recipient text changed; no review counted",
       "gate": null,
       "queue_position": null
     }
