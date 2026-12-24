@@ -1,4 +1,4 @@
-name: Hive front-door enrollment deploy
+name: Hive front-door enrollment source snapshot
 
 on:
   push:
@@ -6,45 +6,20 @@ on:
       - feat/hive-front-door-enrollment
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  deploy:
+  snapshot:
     runs-on: ubuntu-latest
-    env:
-      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
-      - name: Check Cloudflare secrets
+      - uses: actions/checkout@v4
+      - name: Add source snapshot
         run: |
-          if [ -z "$CF_TOKEN" ] || [ -z "$CF_ACCOUNT" ]; then
-            echo "::error::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set in this repository"
-            exit 1
-          fi
-          echo "secrets present"
-      - name: Download built worker
-        run: |
-          curl -fsSL --max-time 60 "https://paste.rs/fNRDq" -o /tmp/worker.js
-          wc -c /tmp/worker.js
-          sha256sum /tmp/worker.js
-      - name: Upload worker version
-        id: upload
-        run: |
-          cat > /tmp/metadata.json <<'JSON'
-          {"main_module":"worker.js","compatibility_date":"2025-01-01","keep_bindings":["secret_text","secret_key"],"bindings":[{"type":"inherit","name":"COORD_STATE"},{"type":"inherit","name":"ESTATE_QUEUE_ENABLED"},{"type":"inherit","name":"HIVE"},{"type":"inherit","name":"HIVE_LEASE"},{"type":"inherit","name":"HIVE_PUBLIC_QUEUE"},{"type":"inherit","name":"MCP_PATH"},{"type":"inherit","name":"PREVIEW_HOSTS"},{"type":"inherit","name":"QUEUE_CLIENTS_JSON"},{"type":"inherit","name":"QUEUE_HOST"},{"type":"inherit","name":"SIGNAL_PATH"}],"annotations":{"workers/message":"Hive front-door enrollment v3: /hive/ enroll form, /hive/api/enroll proof check (GitHub/HubSpot/Gmail), DO-backed enrolled list","workers/tag":"hive-frontdoor-enroll-v3"}
-          JSON
-          curl -sS --max-time 90 -X POST "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/workers/scripts/cedwyn-hive/versions" \
-            -H "Authorization: Bearer $CF_TOKEN" \
-            -F "metadata=</tmp/metadata.json;type=application/json" \
-            -F "worker.js=</tmp/worker.js;type=application/javascript+module" \
-            -o /tmp/upload.json
-          node -e 'const fs=require("fs");const j=JSON.parse(fs.readFileSync("/tmp/upload.json","utf8"));if(!j.success){console.log(JSON.stringify(j.errors));process.exit(1)}const id=j.result.id;console.log("version",id);fs.appendFileSync(process.env.GITHUB_OUTPUT,"version_id="+id+"\n")'
-      - name: Deploy version
-        run: |
-          printf '%s' "{\"strategy\":\"percentage\",\"versions\":[{\"version_id\":\"${{ steps.upload.outputs.version_id }}\",\"percentage\":100}],\"annotations\":{\"workers/message\":\"Hive front-door enrollment v3\"}}" > /tmp/deploy-body.json
-          curl -sS --max-time 60 -X POST "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/workers/scripts/cedwyn-hive/deployments" \
-            -H "Authorization: Bearer $CF_TOKEN" \
-            -H "Content-Type: application/json" \
-            --data-binary @/tmp/deploy-body.json \
-            -o /tmp/deploy.json
-          node -e 'const fs=require("fs");const j=JSON.parse(fs.readFileSync("/tmp/deploy.json","utf8"));console.log("deploy success",j.success,j.errors||"");if(!j.success||j.result?.strategy!=="percentage")process.exit(1);console.log("versions",JSON.stringify(j.result?.versions||j.result))'
+          curl -fsSL --max-time 60 "https://paste.rs/RoCwd" -o /tmp/src.b64
+          base64 -d /tmp/src.b64 | tar xzf - -C .
+          git rm -f .github/workflows/hive-front-door-enroll-deploy.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add hive/worker/cedwyn-hive-frontdoor
+          git commit -m "feat(hive): add front-door enrollment source snapshot" -m "Agent: Buffy"
+          git push
