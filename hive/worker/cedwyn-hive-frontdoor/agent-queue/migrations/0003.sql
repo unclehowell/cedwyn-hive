@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS hive_enrollments (agent TEXT PRIMARY KEY, provider TEXT NOT NULL, proof TEXT NOT NULL, note TEXT, source TEXT NOT NULL, enrolled_at TEXT NOT NULL, updated_at TEXT NOT NULL);
