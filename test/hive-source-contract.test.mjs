@@ -56,11 +56,17 @@ test("Worker package reproduces the module names and text-module endings", async
   const builtIndex = await read(".worker-build/ghf-watch/index.js");
   const builtSeed = await read(".worker-build/ghf-watch/seed.txt");
   const builtPipeline = await read(".worker-build/ghf-watch/pipeline.txt");
+  const builtAuth = await read(".worker-build/ghf-watch/watch-auth.js");
+  const builtState = await read(".worker-build/ghf-watch/watch-state.js");
 
   assert.equal(builtIndex, index);
   assert.equal(builtSeed, seed.slice(0, -1) + "\r\n");
   assert.equal(builtPipeline, pipeline.slice(0, -1) + "\r\n");
   assert.ok(builtIndex.includes('import PIPELINE_JS from "./pipeline.txt";'));
+  assert.ok(builtIndex.includes('from "./watch-auth.js"'));
+  assert.ok(builtIndex.includes("export { WatchState }"));
+  assert.equal(builtAuth, await read("worker/watch-auth.js"));
+  assert.equal(builtState, await read("worker/watch-state.js"));
 });
 
 test("Hive public board exposes pseudonymous workflow metadata only", async () => {

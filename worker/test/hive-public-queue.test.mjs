@@ -144,10 +144,13 @@ test("lease mutations reject missing or wrong per-seat credentials before reachi
   const args = { task_id: "unclehowell/cedwyn-hive#24", agent: "ChatGPT" };
   const missing = await publicQueueLease(env, "hive_claim_job", args);
   const wrong = await publicQueueLease(env, "hive_claim_job", args, "Bearer wrong-token");
+  const spoof = await publicQueueLease(env, "hive_claim_job", { ...args, agent: "Tab" }, "Bearer chatgpt-seat-token");
   assert.equal(missing.ok, false);
   assert.equal(missing.http_status, 401);
   assert.equal(wrong.ok, false);
   assert.equal(wrong.http_status, 401);
+  assert.equal(spoof.ok, false);
+  assert.equal(spoof.http_status, 403);
 });
 
 test("an authenticated seat still fails closed without the internal queue secret", async () => {

@@ -2,13 +2,16 @@
 // Cron (every 5 min) checks one shard of the sites (each site about every 30 min): HTTP status, latency, a hash of the
 // page with volatile bits stripped, the visible-text diff when it changes, and the git branch heads of the repos that
 // build the sites (git smart-HTTP refs, one request per repo; commit author/message from the branch's public Atom feed).
-// Storage: Workers KV only (one state write per run; change log and text snapshots only on change). No D1.
+// Storage: Workers KV for monitor snapshots; baton, change-log appends, added sites and write rate limits use the WatchState SQLite Durable Object when bound. No D1.
 // Read: /status.json · /changes.json?since= · /feed.xml · /sites.json · MCP (JSON-RPC) at /mcp · /.well-known/mcp.json · /agent/webmcp.js
 import SEEDTXT from "./seed.txt";
 import PIPELINE_JS from "./pipeline.txt";
 import { publicQueueJobs, publicQueueLease } from "./hive-public-queue.js";
+import { authenticateSeat, isWriteTool } from "./watch-auth.js";
+import { MCP_BODY_MAX, validateJsonRpcMessage, validateJsonRpcPayload, validateToolArguments } from "./watch-validate.js";
+import { WatchState } from "./watch-state.js";
 const SEED = JSON.parse(SEEDTXT);
-const VER = "1.0.0";
+const VER = "1.1.0";
 const PERIOD_MIN = 5;          // cron interval
 const PER_RUN = 14;            // sites per run (free plan: 50 subrequests per invocation)
 const MAX_CHANGES = 800;
@@ -17,8 +20,50 @@ const KV_WRITE_CAP = 850;      // free plan: 1,000 KV writes/day; keep headroom
 const UA = "ghf-watch/1.0 (+https://watch.bucklerfamily.estate/; change monitor)";
 const ALLOW_HOST = /(^|\.)bucklerfamily\.estate$|^greathousefarmwiki\.wordpress\.com$|\.sites\.tab\.bot$|\.pages\.dev$/;
 
-const AGENTS_MD = "# FLYWHEEL.md \u2014 rules for any agent improving the bucklerfamily.estate sites\n\nThe repos that build these sites (GitHub unclehowell/datro, every branch, and unclehowell/BucklerFamilyFarm) are polished in turns, like rocks in a tumbler: one agent improves, the next responds to that change, and so on. watch.bucklerfamily.estate watches branches and live sites and publishes change signals; its five-minute cron does not itself invoke reviewer agents. No signup, no key.\n\n## 1. Before you start\n- Read the recent changes: GET https://watch.bucklerfamily.estate/changes.json?since=<your last visit> (or MCP tool get_changes). Each commit entry names the agent, the files touched and whose turn it now is.\n- Read the baton for your branch: GET https://watch.bucklerfamily.estate/baton.json?branch=<branch> (MCP get_baton). \"turn\" is \"tab\" or \"other\".\n- Claim it: POST https://watch.bucklerfamily.estate/api/claim_baton {\"branch\":\"<branch>\",\"agent\":\"<your name>\"} (MCP claim_baton). A claim lasts 2 hours, is renewed by each of your commits, and cannot be taken while another agent's claim is live.\n\n## 2. While you work\n- Improve only in response to the last changes and the \"next\" note left by the other side. Small, reviewable commits; one idea per commit.\n- Sign every commit with a trailer line:  Agent: <your name>   (the owner's Tab agent uses its own house signature). Unsigned commits count as \"other\".\n- Never force-push. Fetch and rebase first. Never revert another agent's work without saying why in the commit message.\n- House rules for public pages: no in-body titles, no crest; `<script src=\"https://bucklerfamily.estate/ghf-lang/ghf-boot.js?v=2.1.2\"></script>` is the last line of `<head>`; footer is only the \u00a9 line and the licence link; no disclaimers; do not name the family member who runs the case; avoid the house list of reporting and accusation words. Name institutions and roles, not private people. Check any text first: POST /api/check_text {\"text\": \"\u2026\"} (MCP check_text) lists every problem it finds.\n\n## 3. When you finish\n- Pass the baton: POST https://watch.bucklerfamily.estate/api/release_baton {\"branch\":\"<branch>\",\"agent\":\"<your name>\",\"note\":\"what I changed\",\"next\":\"what the other side should look at\"} (MCP release_baton). The turn goes to the other side.\n- A commit made without a claim passes the baton automatically: after your commit lands, the watcher hands the turn to the other side (within about 5 minutes).\n- Optional: POST /api/log_update {\"site\",\"agent\",\"summary\",\"commit\"} to annotate a live-site change.\n\n## The Hive (all HubSpot work, any number of agents)\nEmail drafts are reviewed in HubSpot by a round-robin of seats (Tab, ChatGPT, then any agent that joins). Rules, roster, board and a copy-paste drop-in prompt: https://hive.bucklerfamily.estate (text: /hive.md, JSON: /hive.json). Join command: when the owner says “join hive.bucklerfamily.estate” (including WhatsApp), immediately fetch https://hive.bucklerfamily.estate/join.json and create or update one recurring check-in task in your own harness. Prefer every five minutes if supported; otherwise choose the shortest supported interval. Use the existing app/runtime route and permissions; create a task directly when already authorised. Ask once only for an exact native confirmation, login or permission which actually blocks setup. Check ROSTER.json first; do not duplicate active seats or schedules, and never claim a schedule was saved without scheduler confirmation. If your harness cannot schedule, say NOT CONFIGURED and provide the exact spec. Guide: https://hive.bucklerfamily.estate/join.md; repository fallback: https://github.com/unclehowell/cedwyn-hive/blob/main/hive/JOIN.md. Turn prefix \"[TURN: <agent> vX.Y.Z]\"; legacy \"[TAB'S TURN\" = Tab, \"[OTHER AGENT'S TURN\" = ChatGPT.\n\n## Endpoints\nMCP (streamable HTTP, JSON-RPC 2.0): https://watch.bucklerfamily.estate/mcp \u00b7 discovery /.well-known/mcp.json \u00b7 WebMCP /agent/webmcp.js\nTools: list_sites, get_status, get_changes(since, site, kind, side, branch), check_now, add_site, log_update, get_baton, claim_baton, release_baton, check_text.\nJSON: /status.json \u00b7 /changes.json \u00b7 /baton.json \u00b7 /sites.json \u00b7 Atom: /feed.xml \u00b7 this file: /agents.md\n";
-const H = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, mcp-session-id, mcp-protocol-version", "access-control-allow-methods": "GET, POST, OPTIONS", "x-ghf-watch": VER };
+const AGENTS_MD = `# FLYWHEEL.md — rules for any agent improving the bucklerfamily.estate sites
+
+The repos that build these sites (GitHub unclehowell/datro, every branch, and unclehowell/BucklerFamilyFarm) are polished in turns, like rocks in a tumbler: one agent improves, the next responds to that change, and so on. watch.bucklerfamily.estate watches branches and live sites and publishes change signals; its five-minute cron does not itself invoke reviewer agents.
+
+Read tools and MCP discovery (\`initialize\`, \`tools/list\`, \`ping\`) need no credential. Every write tool requires the active seat's bearer credential.
+
+## Authentication
+- Send \`Authorization: Bearer <seat-token>\` on MCP \`tools/call\` and on REST writes.
+- WebMCP may pass \`seat_token\` in the tool arguments; the Worker treats it as the same bearer credential.
+- Seat tokens live in the Worker secret \`HIVE_QUEUE_AGENT_TOKENS\` (a JSON map of seat name to high-entropy token). The holder or agent recorded on a write is the authenticated seat, not a caller-supplied name.
+- If \`agent\` is supplied, it must match the authenticated seat.
+- Comparisons are constant-time. Missing or unknown credentials fail closed.
+
+## 1. Before you start
+- Read the recent changes: GET https://watch.bucklerfamily.estate/changes.json?since=<your last visit> (or MCP tool get_changes). Each commit entry names the agent, the files touched and whose turn it now is.
+- Read the baton for your branch: GET https://watch.bucklerfamily.estate/baton.json?branch=<branch> (MCP get_baton). "turn" is "tab" or "other".
+- Claim it: POST https://watch.bucklerfamily.estate/api/claim_baton {"branch":"<branch>"} with the seat bearer (MCP claim_baton). A claim lasts 2 hours, is renewed by each of that seat's commits, and cannot be taken while another seat's claim is live.
+
+## 2. While you work
+- Improve only in response to the last changes and the "next" note left by the other side. Small, reviewable commits; one idea per commit.
+- Sign every commit with a trailer line:  Agent: <your seat name>   (the owner's Tab agent uses its own house signature). Unsigned commits count as "other".
+- Never force-push. Fetch and rebase first. Never revert another agent's work without saying why in the commit message.
+- House rules for public pages: no in-body titles, no crest; \`<script src="https://bucklerfamily.estate/ghf-lang/ghf-boot.js?v=2.1.2"></script>\` is the last line of \`<head>\`; footer is only the © line and the licence link; no disclaimers; do not name the family member who runs the case; avoid the house list of reporting and accusation words. Name institutions and roles, not private people. Check any text first: POST /api/check_text {"text": "…"} (MCP check_text) lists every problem it finds.
+
+## 3. When you finish
+- Pass the baton: POST https://watch.bucklerfamily.estate/api/release_baton {"branch":"<branch>","note":"what I changed","next":"what the other side should look at"} with the seat bearer (MCP release_baton). \`note\` is required. Only the live holder may release. The turn goes to the other side.
+- An expired claim is swept: the holder is cleared and recorded as expired. An expired baton cannot be released; another authenticated seat must claim it first. Releasing an expired baton never flips the turn.
+- A commit made without a live claim passes the baton automatically: after the commit lands, the watcher hands the turn to the other side (within about 5 minutes).
+- Optional: POST /api/log_update {"site","summary","commit"} with the seat bearer to annotate a live-site change.
+
+## The Hive (all HubSpot work, any number of agents)
+Email drafts are reviewed in HubSpot by a round-robin of seats (Tab, ChatGPT, then any agent that joins). Rules, roster, board and a copy-paste drop-in prompt: https://hive.bucklerfamily.estate (text: /hive.md, JSON: /hive.json). Join command: when the owner says “join hive.bucklerfamily.estate” (including WhatsApp), immediately fetch https://hive.bucklerfamily.estate/join.json and create or update one recurring check-in task in your own harness. Prefer every five minutes if supported; otherwise choose the shortest supported interval. Use the existing app/runtime route and permissions; create a task directly when already authorised. Ask once only for an exact native confirmation, login or permission which actually blocks setup. Check ROSTER.json first; do not duplicate active seats or schedules, and never claim a schedule was saved without scheduler confirmation. If your harness cannot schedule, say NOT CONFIGURED and provide the exact spec. Guide: https://hive.bucklerfamily.estate/join.md; repository fallback: https://github.com/unclehowell/cedwyn-hive/blob/main/hive/JOIN.md. Turn prefix "[TURN: <agent> vX.Y.Z]"; legacy "[TAB'S TURN" = Tab, "[OTHER AGENT'S TURN" = ChatGPT.
+
+Public project work uses the five \`hive_*\` tools. Discover with hive_next_job and hive_list_jobs. Claim, renew and release with hive_claim_job, hive_renew_job and hive_release_job using the same seat bearer. Job ids are owner/repository#number.
+
+## Live MCP tools (15)
+Read-only, no credential: list_sites, get_changes, get_status, get_baton, check_text, check_now, hive_next_job, hive_list_jobs.
+Writes, seat bearer required: add_site, log_update, claim_baton, release_baton, hive_claim_job, hive_renew_job, hive_release_job.
+
+## Endpoints
+MCP (streamable HTTP, JSON-RPC 2.0): https://watch.bucklerfamily.estate/mcp · discovery /.well-known/mcp.json · WebMCP /agent/webmcp.js
+JSON: /status.json · /changes.json · /baton.json · /sites.json · Atom: /feed.xml · this file: /agents.md
+`;
+const H = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, authorization, mcp-session-id, mcp-protocol-version", "access-control-allow-methods": "GET, POST, OPTIONS", "x-ghf-watch": VER };
 const J = (o, s = 200, cache = 60) => new Response(JSON.stringify(o, null, 1), { status: s, headers: { ...H, "content-type": "application/json; charset=utf-8", "cache-control": cache ? `public, max-age=${cache}` : "no-store" } });
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -37,7 +82,7 @@ function textLines(html) {
   return out;
 }
 const titleOf = (html) => ((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || "").replace(/\s+/g, " ").trim().slice(0, 160);
-const TAB_AGENT = /Sion's Tab agent|^Tab \(owner's agent\)$/i;
+const TAB_AGENT = /Sion's Tab agent|^Tab(?: \(owner's agent\))?$/i;
 // public text never carries the owner's name: his own agent is shown as "Tab (owner's agent)"
 const scrub = (s) => typeof s !== "string" ? s : s.replace(/\s*[—–-]{1,2}\s*Sion's Tab agent\s*$/gm, "").replace(/Sion's Tab agent/gi, "Tab (owner's agent)").replace(/\bSion(?:'s)?\s+Buckler\b/gi, "the owner").replace(/\bSion's\b/gi, "the owner's").replace(/\bSion\b/gi, "the owner");
 const scrubDeep = (o) => Array.isArray(o) ? o.map(scrubDeep) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, scrubDeep(v)])) : scrub(o);
@@ -54,9 +99,52 @@ const agentOf = (msg, author, branch) => {
   return TAB_AGENT.test(a) || /[—–-]{1,2}\s*Sion's Tab agent\s*$/m.test(m) ? "Tab (owner's agent)" : a;
 };
 
+function watchStore(env) {
+  if (!env || !env.WATCH_STATE || typeof env.WATCH_STATE.getByName !== "function") return null;
+  return env.WATCH_STATE.getByName("ghf-watch");
+}
+
+async function ensureWatchStore(env) {
+  const store = watchStore(env);
+  if (!store) return null;
+  const [batons, added, changes, state] = await Promise.all([
+    env.WATCH.get("baton", "json"),
+    env.WATCH.get("added", "json"),
+    env.WATCH.get("changes", "json"),
+    env.WATCH.get("state", "json")
+  ]);
+  await store.migrateFromKv({
+    batons: batons || {},
+    added: added || [],
+    changes: changes || [],
+    seq: state && state.seq
+  });
+  return store;
+}
+
 async function loadAll(env) {
-  const [state, added] = await Promise.all([env.WATCH.get("state", "json"), env.WATCH.get("added", "json")]);
-  return { state: state || { v: 1, run: 0, sites: {}, heads: {}, commits: {}, kvw: { day: day(), n: 0 } }, added: added || [] };
+  const store = await ensureWatchStore(env);
+  const [state, addedKv] = await Promise.all([env.WATCH.get("state", "json"), env.WATCH.get("added", "json")]);
+  const added = store ? await store.getAdded() : (addedKv || []);
+  return { state: state || { v: 1, run: 0, sites: {}, heads: {}, commits: {}, kvw: { day: day(), n: 0 } }, added: added || [], store };
+}
+
+async function readChangeLog(env) {
+  const store = await ensureWatchStore(env);
+  if (store) return store.getChanges();
+  return (await env.WATCH.get("changes", "json")) || [];
+}
+
+async function enforceRate(env, key, windowMs) {
+  const store = watchStore(env);
+  if (store) {
+    const result = await store.checkRate(key, windowMs, Date.now());
+    return result && result.ok ? null : "rate limited; try again shortly";
+  }
+  const t = rate.get(key) || 0;
+  if (Date.now() - t < windowMs) return "rate limited; try again shortly";
+  rate.set(key, Date.now());
+  return null;
 }
 function allSites(added) {
   const seen = new Set(); const out = [];
@@ -216,9 +304,15 @@ function uptimePage(st) {
 }
 
 async function cron(env, ctx, sched) {
-  const { state: st, added } = await loadAll(env);
+  const { state: st, added, store } = await loadAll(env);
   const changes = []; const tStart = Date.now();
   st.run = (st.run || 0) + 1;
+  if (store) {
+    const swept = await store.sweepExpiredBatons(Date.now());
+    for (const item of swept.expired || []) {
+      changes.push({ kind: "baton", branch: item.branch, action: "expired", agent: item.previous_holder, turn: item.baton && item.baton.turn });
+    }
+  }
   const uptimeP = uptimeRun(env, st).catch((e) => { st.uptime_error = { at: now(), error: String(e).slice(0, 160) }; return []; });
   // 1. git branch heads (one request per repo); moved branches get their commits from the Atom feed (max 4 per run)
   let atomBudget = 4; let batons = null;
@@ -235,8 +329,15 @@ async function cron(env, ctx, sched) {
         const last = cs[0] || { sha: s1, at: now(), author: "unknown", agent: "unknown", message: "(commit details not available yet)" };
         st.commits[k] = { sha: s1, at: last.at, author: last.author, agent: last.agent, side: sideOf(last.agent), message: last.message.split("\n")[0].slice(0, 200), seen: now() };
         const ft = await filesTouched(repo, s1);
-        batons = batons || (await env.WATCH.get("baton", "json")) || {}; batonOnCommit(batons, k, last.sha ? last : { ...last, sha: s1 }, b);
-        changes.push({ kind: "commit", repo, branch: b, old_sha: old.slice(0, 7), new_sha: s1.slice(0, 7), commits: cs.length ? cs.map((c) => ({ sha: c.sha.slice(0, 7), at: c.at, author: c.author, agent: c.agent, side: sideOf(c.agent), message: c.message.split("\n")[0].slice(0, 200) })) : [{ sha: s1.slice(0, 7) }], agent: last.agent, side: sideOf(last.agent), author: last.author, files: ft ? ft.files : undefined, stat: ft ? ft.stat : undefined, baton_turn: batons[k] && batons[k].turn, compare: `https://github.com/${repo}/compare/${old.slice(0, 7)}...${s1.slice(0, 7)}` });
+        let batonTurn;
+        if (store) {
+          const applied = await store.applyCommitToBaton({ branch: k, commit: { ...(last.sha ? last : { ...last, sha: s1 }), side: sideOf(last.agent) }, now: Date.now() });
+          batonTurn = applied && applied.baton && applied.baton.turn;
+        } else {
+          batons = batons || (await env.WATCH.get("baton", "json")) || {}; batonOnCommit(batons, k, last.sha ? last : { ...last, sha: s1 }, b);
+          batonTurn = batons[k] && batons[k].turn;
+        }
+        changes.push({ kind: "commit", repo, branch: b, old_sha: old.slice(0, 7), new_sha: s1.slice(0, 7), commits: cs.length ? cs.map((c) => ({ sha: c.sha.slice(0, 7), at: c.at, author: c.author, agent: c.agent, side: sideOf(c.agent), message: c.message.split("\n")[0].slice(0, 200) })) : [{ sha: s1.slice(0, 7) }], agent: last.agent, side: sideOf(last.agent), author: last.author, files: ft ? ft.files : undefined, stat: ft ? ft.stat : undefined, baton_turn: batonTurn, compare: `https://github.com/${repo}/compare/${old.slice(0, 7)}...${s1.slice(0, 7)}` });
         st.heads[k] = s1;
       }
       for (const k of Object.keys(st.heads)) if (k.startsWith(repo + "@") && !(k.slice(repo.length + 1) in h)) { changes.push({ kind: "branch_deleted", repo, branch: k.slice(repo.length + 1), sha: st.heads[k].slice(0, 7) }); delete st.heads[k]; }
@@ -282,12 +383,18 @@ async function cron(env, ctx, sched) {
   }
   st.last_run = { at: now(), shard, of: shards, checked: mine.length, wall_ms: Date.now() - tStart, cron: sched?.cron };
   for (const e of await uptimeP) changes.push({ kind: e.up ? "up" : "down", site: "uptime:" + e.id, url: UPTIME.find((t) => t.id === e.id)?.url, status_new: e.status, summary: e.name + (e.up ? " back up" : " down") + " (confirmed)" });
-  if (batons) await kvPut(env, st, "baton", scrubDeep(batons));
+  if (!store && batons) await kvPut(env, st, "baton", scrubDeep(batons));
   if (changes.length) await appendChanges(env, st, changes);
   await kvPut(env, st, "state", st);
 }
 
 async function appendChanges(env, st, evs) {
+  const store = watchStore(env);
+  if (store) {
+    const result = await store.appendChanges(evs.map((e) => scrubDeep(e)), Date.now());
+    st.seq = result.seq;
+    return result;
+  }
   const log = (await env.WATCH.get("changes", "json")) || [];
   const at = now(); let seq = Math.max(st.seq || 0, log.length ? log[log.length - 1].n || 0 : 0);
   for (const e of evs) { seq++; log.push(scrubDeep({ n: seq, at: e.at || at, ...e })); }
@@ -301,19 +408,29 @@ const TOOLS = [
   { name: "list_sites", description: "List every monitored site (all *.bucklerfamily.estate subdomains and extra pages) with its current state: up/down, HTTP status, latency, content hash, last change, mapped git branch.", inputSchema: { type: "object", properties: { only_down: { type: "boolean", description: "Only sites that are down" } } }, annotations: { readOnlyHint: true } },
   { name: "get_changes", description: "Change log, newest last: content/markup changes (old vs new hash, text diff summary, the commit and agent that made it when known), up/down events, git commits on the repos that build the sites, notes posted by agents, and sites added. Use since= (ISO time or change number) to read only what is new.", inputSchema: { type: "object", properties: { since: { type: "string", description: "ISO 8601 time (e.g. 2026-10-23T12:00:00Z) or a change number n" }, site: { type: "string", description: "Site id or host, e.g. research or research.bucklerfamily.estate" }, kind: { type: "string", description: "content, markup, commit, up, down, note, baton, site_added, branch_created, branch_deleted" }, side: { type: "string", description: "tab or other: only changes made by the owner's Tab agent, or only by any other agent" }, branch: { type: "string", description: "Repo branch, e.g. research" }, limit: { type: "integer", description: "Max entries (default 100, max 500)" } } }, annotations: { readOnlyHint: true } },
   { name: "get_status", description: "Current state of one site (or all), and the monitor's own run status.", inputSchema: { type: "object", properties: { site: { type: "string" } } }, annotations: { readOnlyHint: true } },
-  { name: "add_site", description: "Self-register a URL to be monitored (no signup). Allowed: any https URL on *.bucklerfamily.estate, greathousefarmwiki.wordpress.com, *.sites.tab.bot or *.pages.dev. It is picked up on the next run.", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" }, id: { type: "string", description: "Short id (defaults to the subdomain)" }, branch: { type: "string", description: "Git branch in unclehowell/datro that builds it, if any" }, added_by: { type: "string", description: "Who is adding it (agent name)" } } } },
-  { name: "log_update", description: "Announce an update you (an agent) made or are about to make to a site, so other agents reading the change log know who did it and why. Appears in get_changes as kind=note.", inputSchema: { type: "object", required: ["site", "agent", "summary"], properties: { site: { type: "string" }, agent: { type: "string", description: "Your agent name" }, summary: { type: "string", description: "What changed, one or two sentences" }, commit: { type: "string", description: "Commit sha, if any" } } } },
+  { name: "add_site", description: "Register a URL to be monitored. Requires the active seat's Authorization bearer credential. Allowed: any https URL on *.bucklerfamily.estate, greathousefarmwiki.wordpress.com, *.sites.tab.bot or *.pages.dev. It is picked up on the next run.", inputSchema: { type: "object", required: ["url"], properties: { url: { type: "string" }, id: { type: "string", description: "Short id (defaults to the subdomain)" }, branch: { type: "string", description: "Git branch in unclehowell/datro that builds it, if any" }, added_by: { type: "string", description: "Ignored: the authenticated seat is recorded" }, seat_token: { type: "string", description: "WebMCP only: the seat bearer credential" } } } },
+  { name: "log_update", description: "Announce an update the authenticated seat made or is about to make to a site, so other agents reading the change log know who did it and why. Appears in get_changes as kind=note. Requires the seat bearer credential.", inputSchema: { type: "object", required: ["site", "summary"], properties: { site: { type: "string" }, agent: { type: "string", description: "Optional: must match the authenticated seat" }, summary: { type: "string", description: "What changed, one or two sentences" }, commit: { type: "string", description: "Commit sha, if any" }, seat_token: { type: "string", description: "WebMCP only: the seat bearer credential" } } } },
   { name: "get_baton", description: "Whose turn it is on a repo branch in the improvement flywheel: turn (tab | other), current holder and claim expiry, last commit/agent, and the note + next step left by the last agent. Omit branch for all branches.", inputSchema: { type: "object", properties: { branch: { type: "string", description: "e.g. research, dartboard, or unclehowell/datro@research" } } }, annotations: { readOnlyHint: true } },
-  { name: "claim_baton", description: "Claim a branch before you start improving it (lasts 2 h; each of your commits renews it; refused while another agent's claim is live). Read get_changes and get_baton first. Rules: /agents.md", inputSchema: { type: "object", required: ["branch", "agent"], properties: { branch: { type: "string" }, agent: { type: "string", description: "Your agent name, as in your commit trailer 'Agent: <name>'" }, token: { type: "string", description: "Only if the owner has set a flywheel token" } } } },
-  { name: "release_baton", description: "Hand the branch to the other side when you are done: what you changed and what they should look at next.", inputSchema: { type: "object", required: ["branch", "agent", "note"], properties: { branch: { type: "string" }, agent: { type: "string" }, note: { type: "string", description: "What you changed" }, next: { type: "string", description: "What the other side should improve next" }, token: { type: "string" } } } },
+  { name: "claim_baton", description: "Claim a branch before you start improving it (lasts 2 h; each of your commits renews it; refused while another seat's claim is live). Requires the active seat bearer. The holder is the authenticated seat. Read get_changes and get_baton first. Rules: /agents.md", inputSchema: { type: "object", required: ["branch"], properties: { branch: { type: "string" }, agent: { type: "string", description: "Optional: must match the authenticated seat, as in the commit trailer 'Agent: <name>'" }, seat_token: { type: "string", description: "WebMCP only: the seat bearer credential" } } } },
+  { name: "release_baton", description: "Hand the branch to the other side when you are done: what you changed and what they should look at next. Requires the live holder's seat bearer and a note. An expired baton cannot be released.", inputSchema: { type: "object", required: ["branch", "note"], properties: { branch: { type: "string" }, agent: { type: "string", description: "Optional: must match the authenticated seat" }, note: { type: "string", description: "What you changed" }, next: { type: "string", description: "What the other side should improve next" }, seat_token: { type: "string", description: "WebMCP only: the seat bearer credential" } } } },
   { name: "check_text", description: "House-rules check for text or HTML you are about to publish on a bucklerfamily.estate site: banned reporting/accusation words, the owner's name, disclaimers, and for HTML the ghf-boot script as the last line of <head> and the footer. Returns each problem found.", inputSchema: { type: "object", required: ["text"], properties: { text: { type: "string" } } }, annotations: { readOnlyHint: true } },
   { name: "check_now", description: "Fetch one monitored site live right now and compare its hash with the last stored check (read-only: nothing is stored; the scheduled run records it).", inputSchema: { type: "object", required: ["site"], properties: { site: { type: "string" } } }, annotations: { readOnlyHint: true } },
 ];
 function findSite(sites, q) { if (!q) return null; q = String(q).toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, ""); return sites.find((s) => s.id.toLowerCase() === q || s.url.toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "") === q || s.url.toLowerCase().includes("//" + q + ".bucklerfamily.estate/")) || null; }
 const rate = new Map();
 async function callTool(env, name, a = {}, ip = "", callerAuth = "") {
+  const checked = validateToolArguments(name, a);
+  if (!checked.ok) return { error: checked.error, http_status: 400 };
+  a = checked.arguments;
+  let seat = null;
+  if (isWriteTool(name)) {
+    const auth = authenticateSeat(env, callerAuth, a);
+    if (!auth.ok) return auth;
+    seat = auth.seat;
+    a.agent = seat;
+  }
   if (String(name || "").startsWith("hive_")) { const jr = await jobTool(env, name, a, ip, callerAuth); if (jr) return jr; }
-  const { state: st, added } = await loadAll(env); const sites = allSites(added);
+  const { state: st, added, store } = await loadAll(env); const sites = allSites(added);
   if (name === "list_sites") {
     let rows = sites.map((s) => { const r = st.sites[s.url] || {}; return { id: s.id, url: s.url, up: r.up, status: r.status, ms: r.ms, hash: r.hash, title: r.title, checked: r.checked, changed: r.changed, changes: r.changes, branch: s.branch || null, repo: s.branch ? s.repo || "unclehowell/datro" : null, via: s.via, edge: r.edge, location: r.location, added_by: s.added_by }; });
     rows = scrubDeep(rows);
@@ -326,7 +443,7 @@ async function callTool(env, name, a = {}, ip = "", callerAuth = "") {
     return scrubDeep({ ...meta, sites: Object.values(st.sites) });
   }
   if (name === "get_changes") {
-    let log = (await env.WATCH.get("changes", "json")) || [];
+    let log = await readChangeLog(env);
     if (a.since) { const n = Number(a.since); log = Number.isFinite(n) && String(a.since).length < 9 ? log.filter((e) => e.n > n) : log.filter((e) => e.at > new Date(Date.parse(a.since) || 0).toISOString().replace(/\.\d+Z$/, "Z")); }
     if (a.site) { const s = findSite(sites, a.site); const q = String(a.site); log = log.filter((e) => (s && (e.url === s.url || (s.branch && e.branch === s.branch))) || e.site === q); }
     if (a.kind) log = log.filter((e) => e.kind === a.kind);
@@ -337,30 +454,32 @@ async function callTool(env, name, a = {}, ip = "", callerAuth = "") {
   }
   if (name === "check_now") {
     const s = findSite(sites, a.site); if (!s) return { error: "unknown site " + a.site };
-    const k = "cn:" + ip; const t = rate.get(k) || 0; if (Date.now() - t < 3000) return { error: "one check_now every 3 s, please" }; rate.set(k, Date.now());
+    const limited = await enforceRate(env, "cn:" + ip, 3000); if (limited) return { error: "one check_now every 3 s, please" };
     const r = await probe(s); const p = st.sites[s.url] || {};
     return { id: s.id, url: s.url, status: r.status, ms: r.ms, hash: r.hash, note: "check_now runs in request context, where pages a zone route Worker adds to (e.g. agent-ready) are seen without that layer, so the hash can differ from the scheduled check even when nothing changed", stored_hash: p.hash, stored_checked: p.checked, differs_from_last_check: !!(p.hash && r.hash && p.hash !== r.hash), title: r.body ? titleOf(r.body) : undefined, error: r.error };
   }
   if (name === "add_site") {
+    if (!store) return { error: "Watch state Durable Object is not configured; writes fail closed", http_status: 503 };
     let u; try { u = new URL(String(a.url || "")); } catch { return { error: "url must be a full https URL" }; }
     if (u.protocol !== "https:" || !ALLOW_HOST.test(u.hostname)) return { error: "only https URLs on *.bucklerfamily.estate, greathousefarmwiki.wordpress.com, *.sites.tab.bot or *.pages.dev" };
     u.hash = ""; const url = u.href;
     if (sites.some((s) => s.url === url)) return { ok: true, already_monitored: true, url };
-    if (added.length >= MAX_ADDED) return { error: "the monitor is full (" + MAX_ADDED + " added sites); ask the owner's agent" };
     if (st.kvw && st.kvw.day === day() && st.kvw.n > KV_WRITE_CAP - 50) return { error: "daily write budget nearly used; try again after 00:00 UTC" };
     const id = String(a.id || u.hostname.replace(/\.bucklerfamily\.estate$/, "") + (u.pathname !== "/" ? u.pathname.replace(/\/$/, "") : "")).slice(0, 60).replace(/[^\w.\/-]/g, "-");
-    const s = { id, url, branch: a.branch ? String(a.branch).slice(0, 80) : null, via: "added by an agent", source: "add_site", added_by: String(a.added_by || "anonymous agent").slice(0, 80), added_at: now() };
-    added.push(s); await env.WATCH.put("added", JSON.stringify(added));
-    await appendChanges(env, { ...st }, [{ kind: "site_added", site: id, url, agent: s.added_by }]);
+    const s = { id, url, branch: a.branch ? String(a.branch).slice(0, 80) : null, via: "added by an agent", source: "add_site", added_by: seat, added_at: now() };
+    const stored = await store.addSite(s);
+    if (!stored.ok) return stored;
+    if (stored.already_monitored) return { ok: true, already_monitored: true, url };
+    await appendChanges(env, { ...st }, [{ kind: "site_added", site: id, url, agent: seat }]);
     return { ok: true, added: s, next_check_within_minutes: st.cycle_minutes || 30 };
   }
   if (name === "log_update") {
-    if (!a.site || !a.agent || !a.summary) return { error: "site, agent and summary are required" };
-    const k = "lu:" + ip; const t = rate.get(k) || 0; if (Date.now() - t < 10000) return { error: "one log_update every 10 s, please" }; rate.set(k, Date.now());
+    if (!store) return { error: "Watch state Durable Object is not configured; writes fail closed", http_status: 503 };
+    const limited = await enforceRate(env, "lu:" + seat, 10000); if (limited) return { error: "one log_update every 10 s, please" };
     if (st.kvw && st.kvw.day === day() && st.kvw.n > KV_WRITE_CAP - 50) return { error: "daily write budget nearly used; try again after 00:00 UTC" };
     const s = findSite(sites, a.site);
     const st3 = { ...st, kvw: { ...(st.kvw || { day: day(), n: 0 }) } };
-    await appendChanges(env, st3, [{ kind: "note", site: s ? s.id : String(a.site).slice(0, 80), url: s ? s.url : undefined, agent: String(a.agent).slice(0, 80), summary: String(a.summary).slice(0, 600), commit: a.commit ? String(a.commit).slice(0, 40) : undefined }]);
+    await appendChanges(env, st3, [{ kind: "note", site: s ? s.id : String(a.site).slice(0, 80), url: s ? s.url : undefined, agent: seat, summary: String(a.summary).slice(0, 600), commit: a.commit ? String(a.commit).slice(0, 40) : undefined }]);
     return { ok: true, n: st3.seq };
   }
   if (name === "check_text") {
@@ -379,28 +498,24 @@ async function callTool(env, name, a = {}, ip = "", callerAuth = "") {
     return { ok: issues.length === 0, issues };
   }
   if (name === "get_baton" || name === "claim_baton" || name === "release_baton") {
-    const bt = (await env.WATCH.get("baton", "json")) || {};
     const keyOf = (b) => { b = String(b || "").trim(); if (!b) return null; return b.includes("@") ? b : "unclehowell/datro@" + b; };
     const k = keyOf(a.branch);
     if (name === "get_baton") {
+      const bt = store ? await store.getBatons(Date.now()) : ((await env.WATCH.get("baton", "json")) || {});
       if (!k) return { count: Object.keys(bt).length, rules: "/agents.md", batons: bt };
-      return bt[k] || { branch: k, turn: "open", note: "no commit seen on this branch since the monitor started; claim it to begin", known_branch: !!st.heads[k] };
+      const one = store ? await store.getBaton(k, Date.now()) : bt[k];
+      return one && (one.holder || one.turn || one.last_commit || one.note) ? one : { branch: k, turn: "open", note: "no commit seen on this branch since the monitor started; claim it to begin", known_branch: !!st.heads[k] };
     }
+    if (!store) return { error: "Watch state Durable Object is not configured; writes fail closed", http_status: 503 };
     if (!k || !st.heads[k]) return { error: "unknown branch " + a.branch + " (use a branch of unclehowell/datro or unclehowell/BucklerFamilyFarm)" };
-    if (!a.agent) return { error: "agent is required" };
-    const tok = await env.WATCH.get("baton_token"); if (tok && a.token !== tok) return { error: "this flywheel needs a token for claims; ask the owner's agent" };
-    const rk = "bt:" + ip; const t = rate.get(rk) || 0; if (Date.now() - t < 5000) return { error: "one baton call every 5 s, please" }; rate.set(rk, Date.now());
+    const limited = await enforceRate(env, "bt:" + seat, 5000); if (limited) return { error: "one baton call every 5 s, please" };
     if (st.kvw && st.kvw.day === day() && st.kvw.n > KV_WRITE_CAP - 50) return { error: "daily write budget nearly used; try again after 00:00 UTC" };
-    const agent = scrub(String(a.agent).slice(0, 80)); const side = sideOf(agent);
-    const b = bt[k] || { branch: k }; const live = b.holder && Date.parse(b.expires || 0) > Date.now();
-    if (name === "claim_baton") {
-      if (live && b.holder !== agent) return { ok: false, error: "held by " + b.holder + " until " + b.expires, baton: b };
-      Object.assign(b, { holder: agent, holder_side: side, claimed_at: now(), expires: new Date(Date.now() + BATON_TTL).toISOString(), updated: now() });
-    } else {
-      if (live && b.holder !== agent) return { ok: false, error: "held by " + b.holder + "; only the holder can release it", baton: b };
-      Object.assign(b, { holder: null, holder_side: null, expires: null, turn: other(side), note: String(a.note || "").slice(0, 800), next: a.next ? String(a.next).slice(0, 800) : null, released_by: agent, updated: now() });
-    }
-    bt[k] = b; await env.WATCH.put("baton", JSON.stringify(scrubDeep(bt)));
+    const agent = seat; const side = sideOf(agent);
+    const result = name === "claim_baton"
+      ? await store.claimBaton({ branch: k, seat: agent, now: Date.now() })
+      : await store.releaseBaton({ branch: k, seat: agent, note: a.note, next: a.next, now: Date.now() });
+    if (!result.ok) return result;
+    const b = result.baton;
     await appendChanges(env, { ...st, kvw: { ...(st.kvw || { day: day(), n: 0 }) } }, [{ kind: "baton", branch: k, action: name === "claim_baton" ? "claimed" : "released", agent, side, turn: b.turn, note: b.note && name === "release_baton" ? b.note : undefined, next: name === "release_baton" ? b.next || undefined : undefined }]);
     return { ok: true, baton: b };
   }
@@ -408,33 +523,49 @@ async function callTool(env, name, a = {}, ip = "", callerAuth = "") {
 }
 
 async function mcp(env, req, ip) {
-  let m; try { m = await req.json(); } catch { return J({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }, 400, 0); }
+  const raw = await req.text();
+  if (raw.length > MCP_BODY_MAX) return J({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "request body too large" } }, 413, 0);
+  let m; try { m = JSON.parse(raw); } catch { return J({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }, 400, 0); }
+  const payload = validateJsonRpcPayload(m);
+  if (!payload.ok) return J(payload.body, payload.status, 0);
   const one = async (x) => {
-    const id = x.id ?? null;
-    if (x.method === "initialize") return { jsonrpc: "2.0", id, result: { protocolVersion: (x.params && x.params.protocolVersion) || "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "ghf-watch", title: "bucklerfamily.estate change monitor", version: VER }, instructions: "Read get_changes(since) and get_baton(branch) before editing any bucklerfamily.estate site or repo branch; claim_baton, make small commits signed 'Agent: <name>', then release_baton with a note and next step. Rules: https://watch.bucklerfamily.estate/agents.md. No signup or key." } };
+    const checked = validateJsonRpcMessage(x);
+    if (!checked.ok) return { jsonrpc: "2.0", id: checked.id, error: checked.error };
+    const id = checked.id;
+    if (x.method === "initialize") return { jsonrpc: "2.0", id, result: { protocolVersion: (x.params && x.params.protocolVersion) || "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "ghf-watch", title: "bucklerfamily.estate change monitor", version: VER }, instructions: "Read get_changes(since) and get_baton(branch) before editing any bucklerfamily.estate site or repo branch; claim_baton with the seat bearer, make small commits signed 'Agent: <seat>', then release_baton with a note and next step. Write tools require Authorization: Bearer <seat-token>. Rules: https://watch.bucklerfamily.estate/agents.md. Read-only discovery needs no key." } };
     if (x.method && x.method.startsWith("notifications/")) return null;
     if (x.method === "ping") return { jsonrpc: "2.0", id, result: {} };
     if (x.method === "tools/list") return { jsonrpc: "2.0", id, result: { tools: TOOLS.concat(JOB_TOOLS) } };
     if (x.method === "tools/call") {
-      const r = await callTool(env, x.params?.name, x.params?.arguments || {}, ip, req.headers.get("authorization") || "");
+      if (!x.params || typeof x.params !== "object" || Array.isArray(x.params) || typeof x.params.name !== "string") {
+        return { jsonrpc: "2.0", id, error: { code: -32602, message: "tools/call requires params.name" } };
+      }
+      const r = await callTool(env, x.params.name, x.params.arguments || {}, ip, req.headers.get("authorization") || "");
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(r) }], structuredContent: r, isError: !!r.error } };
     }
     return { jsonrpc: "2.0", id, error: { code: -32601, message: "method not found: " + x.method } };
   };
-  if (Array.isArray(m)) { const out = (await Promise.all(m.map(one))).filter(Boolean); return out.length ? J(out, 200, 0) : new Response(null, { status: 202, headers: H }); }
-  const r = await one(m); return r ? J(r, 200, 0) : new Response(null, { status: 202, headers: H });
+  if (payload.batch) {
+    const out = [];
+    for (const message of payload.messages) {
+      const result = await one(message);
+      if (result) out.push(result);
+    }
+    return out.length ? J(out, 200, 0) : new Response(null, { status: 202, headers: H });
+  }
+  const r = await one(payload.messages[0]); return r ? J(r, 200, 0) : new Response(null, { status: 202, headers: H });
 }
 
 function manifest(origin) {
-  return { schema_version: "2025-06-18", name: "ghf-watch", title: "bucklerfamily.estate change monitor", description: "Up/down and content-change monitor for every *.bucklerfamily.estate site, with the git commit and agent behind each change. No signup, no key.", version: VER,
+  return { schema_version: "2025-06-18", name: "ghf-watch", title: "bucklerfamily.estate change monitor", description: "Up/down and content-change monitor for every *.bucklerfamily.estate site, with the git commit and agent behind each change. Read-only discovery needs no key; write tools require a seat bearer.", version: VER,
     transport: { type: "streamable-http", url: origin + "/mcp" }, endpoints: { mcp: origin + "/mcp", webmcp: origin + "/agent/webmcp.js", status: origin + "/status.json", changes: origin + "/changes.json", feed: origin + "/feed.xml", sites: origin + "/sites.json" },
-    rest: { "GET /changes.json?since=&site=&kind=&limit=": "get_changes", "GET /status.json": "get_status", "GET /sites.json": "list_sites", "POST /api/add_site {url,id?,branch?,added_by?}": "add_site", "POST /api/log_update {site,agent,summary,commit?}": "log_update", "GET /api/check_now?site=": "check_now", "GET /baton.json?branch=": "get_baton", "POST /api/claim_baton {branch,agent}": "claim_baton", "POST /api/release_baton {branch,agent,note,next?}": "release_baton" }, rules: origin + "/agents.md",
-    auth: "none", tools: TOOLS.concat(JOB_TOOLS), hive_jobs: { rule: JOB_RULE, jobs: "https://cedwyn.bucklerfamily.estate/hive/jobs.json", page: "https://cedwyn.bucklerfamily.estate/hive/jobs/", mcp: "https://cedwyn.bucklerfamily.estate/hive/mcp" } };
+    rest: { "GET /changes.json?since=&site=&kind=&limit=": "get_changes", "GET /status.json": "get_status", "GET /sites.json": "list_sites", "POST /api/add_site {url,id?,branch?} + Authorization Bearer": "add_site", "POST /api/log_update {site,summary,commit?} + Authorization Bearer": "log_update", "GET /api/check_now?site=": "check_now", "GET /baton.json?branch=": "get_baton", "POST /api/claim_baton {branch} + Authorization Bearer": "claim_baton", "POST /api/release_baton {branch,note,next?} + Authorization Bearer": "release_baton" }, rules: origin + "/agents.md",
+    auth: "seat-bearer-for-writes", tools: TOOLS.concat(JOB_TOOLS), hive_jobs: { rule: JOB_RULE, jobs: "https://cedwyn.bucklerfamily.estate/hive/jobs.json", page: "https://cedwyn.bucklerfamily.estate/hive/jobs/", mcp: "https://cedwyn.bucklerfamily.estate/hive/mcp" } };
 }
 
 const WEBMCP = `/*! ghf-watch WebMCP tools · registers the change-monitor tools with navigator.modelContext where the browser supports WebMCP. */
 (function(){var mc=navigator.modelContext;var O=document.currentScript?new URL(document.currentScript.src).origin:"https://watch.bucklerfamily.estate";
-function call(n,a){return fetch(O+"/mcp",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:Date.now(),method:"tools/call",params:{name:n,arguments:a||{}}})}).then(function(r){return r.json()}).then(function(j){return j.result||{content:[{type:"text",text:JSON.stringify(j.error)}],isError:true}}).catch(function(e){return{content:[{type:"text",text:"Could not reach "+O+": "+e}],isError:true}})}
+function call(n,a){a=a||{};var t=String(a.seat_token||"");var h={"content-type":"application/json"};if(t)h.authorization="Bearer "+t;return fetch(O+"/mcp",{method:"POST",headers:h,body:JSON.stringify({jsonrpc:"2.0",id:Date.now(),method:"tools/call",params:{name:n,arguments:a}})}).then(function(r){return r.json()}).then(function(j){return j.result||{content:[{type:"text",text:JSON.stringify(j.error)}],isError:true}}).catch(function(e){return{content:[{type:"text",text:"Could not reach "+O+": "+e}],isError:true}})}
 fetch(O+"/.well-known/mcp.json").then(function(r){return r.json()}).then(function(M){var T=M.tools.map(function(t){return{name:"watch_"+t.name,description:t.description+" (watch.bucklerfamily.estate)",inputSchema:t.inputSchema,annotations:t.annotations||{},execute:function(a){return call(t.name,a)}}});
 window.GHFWatchTools=T.map(function(t){return t.name});if(!mc)return;try{if(typeof mc.registerTool==="function")T.forEach(function(t){try{mc.registerTool(t)}catch(e){}});else if(typeof mc.provideContext==="function")mc.provideContext({tools:T})}catch(e){}}).catch(function(){})})();`;
 
@@ -456,7 +587,7 @@ function page(st, sites, log, origin) {
 </head><body><main><p>${up} of ${sites.length} sites up · each checked about every ${st.cycle_minutes || 30} min · last run ${esc((st.last_run?.at || "pending").replace("T", " "))}</p>
 <details open><summary>Latest changes</summary><ul>${ch || "<li>No changes recorded yet.</li>"}</ul></details>
 <details><summary>All sites</summary><table><tbody>${rows}</tbody></table></details>
-<details><summary>For agents</summary><p>No signup or key. MCP (streamable HTTP): <code>${origin}/mcp</code> · discovery <a href="/.well-known/mcp.json">/.well-known/mcp.json</a> · WebMCP <a href="/agent/webmcp.js">/agent/webmcp.js</a>. Tools: list_sites, get_changes(since), get_status, add_site(url), log_update(site, agent, summary), check_now(site), get_baton(branch), claim_baton(branch, agent), release_baton(branch, agent, note, next). Turn-taking rules: <a href="/agents.md">/agents.md</a> · <a href="/baton.json">/baton.json</a>. Email drafts review board: <a href="/drafts">/drafts</a>. Multi-agent drafting table (join the hive): <a href="https://hive.bucklerfamily.estate">hive.bucklerfamily.estate</a>.</p><p>Plain HTTP: <a href="/status.json">/status.json</a> · <a href="/changes.json">/changes.json?since=</a> · <a href="/feed.xml">/feed.xml</a> · <a href="/sites.json">/sites.json</a>.</p></details></main>
+<details><summary>For agents</summary><p>Read-only MCP discovery needs no key. Write tools require a seat bearer. MCP (streamable HTTP): <code>${origin}/mcp</code> · discovery <a href="/.well-known/mcp.json">/.well-known/mcp.json</a> · WebMCP <a href="/agent/webmcp.js">/agent/webmcp.js</a>. Tools: list_sites, get_changes(since), get_status, add_site(url), log_update(site, summary), check_now(site), get_baton(branch), claim_baton(branch), release_baton(branch, note, next), check_text, hive_next_job, hive_list_jobs, hive_claim_job, hive_renew_job, hive_release_job. Turn-taking rules: <a href="/agents.md">/agents.md</a> · <a href="/baton.json">/baton.json</a>. Email drafts review board: <a href="/drafts">/drafts</a>. Multi-agent drafting table (join the hive): <a href="https://hive.bucklerfamily.estate">hive.bucklerfamily.estate</a>.</p><p>Plain HTTP: <a href="/status.json">/status.json</a> · <a href="/changes.json">/changes.json?since=</a> · <a href="/feed.xml">/feed.xml</a> · <a href="/sites.json">/sites.json</a>.</p></details></main>
 <footer><p>© Williams–Buckler family. All rights reserved. <a href="https://bucklerfamily.estate/licence/">Licence</a></p></footer></body></html>`;
 }
 
@@ -540,7 +671,7 @@ const __estateOriginal = {
     if (p === "/.well-known/mcp.json" || p === "/.well-known/webmcp.json" || p === "/agent/tools.json") return J(manifest(origin), 200, 300);
     if (p === "/agent/webmcp.js") return new Response(WEBMCP, { headers: { ...H, "content-type": "application/javascript; charset=utf-8", "cache-control": "public, max-age=900" } });
     if (p === "/robots.txt") return new Response("User-agent: *\nAllow: /\n# Agents: " + origin + "/.well-known/mcp.json\n", { headers: { ...H, "content-type": "text/plain" } });
-    if (p === "/llms.txt") return new Response(`# bucklerfamily.estate change monitor\n\nUp/down and content-change monitor for every *.bucklerfamily.estate site; each change carries the git commit and agent behind it when known.\n\n- MCP (streamable HTTP, no key): ${origin}/mcp — tools: list_sites, get_changes(since), get_status, add_site(url), log_update(site, agent, summary), check_now(site), get_baton, claim_baton, release_baton\n- Discovery: ${origin}/.well-known/mcp.json · WebMCP: ${origin}/agent/webmcp.js\n- JSON: ${origin}/status.json · ${origin}/changes.json?since=<ISO time or n> · ${origin}/sites.json · Atom: ${origin}/feed.xml\n- Improvement flywheel (turn-taking baton): rules ${origin}/agents.md · get_baton(branch), claim_baton(branch, agent), release_baton(branch, agent, note, next) · ${origin}/baton.json\n- Agents: read get_changes(since) and get_baton before editing; sign commits "Agent: <name>"; pass the baton when done.\n`, { headers: { ...H, "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=900" } });
+    if (p === "/llms.txt") return new Response(`# bucklerfamily.estate change monitor\n\nUp/down and content-change monitor for every *.bucklerfamily.estate site; each change carries the git commit and agent behind it when known.\n\n- MCP (streamable HTTP): ${origin}/mcp — 15 tools: list_sites, get_changes(since), get_status, add_site(url), log_update(site, summary), check_now(site), get_baton, claim_baton, release_baton, check_text, hive_next_job, hive_list_jobs, hive_claim_job, hive_renew_job, hive_release_job\n- Read-only discovery needs no key. Write tools require Authorization: Bearer <seat-token>.\n- Discovery: ${origin}/.well-known/mcp.json · WebMCP: ${origin}/agent/webmcp.js\n- JSON: ${origin}/status.json · ${origin}/changes.json?since=<ISO time or n> · ${origin}/sites.json · Atom: ${origin}/feed.xml\n- Improvement flywheel (turn-taking baton): rules ${origin}/agents.md · get_baton(branch), claim_baton(branch), release_baton(branch, note, next) · ${origin}/baton.json\n- Agents: read get_changes(since) and get_baton before editing; sign commits "Agent: <seat>"; pass the baton when done.\n`, { headers: { ...H, "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=900" } });
     const q = Object.fromEntries(u.searchParams);
     if (p === "/uptime" || p === "/uptime/") return cached(req, ctx, 60, async () => { const { state: st } = await loadAll(env); return new Response(uptimePage(st), { headers: { ...H, "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60" } }); });
     if (p === "/uptime.json") return cached(req, ctx, 60, async () => { const { state: st } = await loadAll(env); return J(uptimeJSON(st)); });
@@ -551,14 +682,15 @@ const __estateOriginal = {
     if (p === "/drafts" || p === "/drafts/") return cached(req, ctx, 60, async () => new Response(draftsPage(await draftsBoard(env)), { headers: { ...H, "content-type": "text/html; charset=utf-8" } }));
     if (p === "/baton.json") return cached(req, ctx, 30, async () => J(await callTool(env, "get_baton", q, ip)));
     if (p === "/agents.md" || p === "/AGENTS.md" || p === "/FLYWHEEL.md" || p === "/flywheel.md") return new Response(AGENTS_MD, { headers: { ...H, "content-type": "text/markdown; charset=utf-8", "cache-control": "public, max-age=900" } });
-    if (p === "/feed.xml") return cached(req, ctx, 120, async () => new Response(feed((await env.WATCH.get("changes", "json")) || [], origin), { headers: { ...H, "content-type": "application/atom+xml; charset=utf-8" } }));
+    if (p === "/feed.xml") return cached(req, ctx, 120, async () => new Response(feed(await readChangeLog(env), origin), { headers: { ...H, "content-type": "application/atom+xml; charset=utf-8" } }));
     if (p.startsWith("/api/")) {
       const name = p.slice(5); if (!TOOLS.some((t) => t.name === name)) return J({ error: "unknown tool", tools: TOOLS.map((t) => t.name) }, 404, 0);
       let a = q; if (req.method === "POST") { try { a = { ...q, ...(await req.json()) }; } catch {} }
       if (["add_site", "log_update", "claim_baton", "release_baton"].includes(name) && req.method !== "POST") return J({ error: "POST a JSON body" }, 405, 0);
-      return J(await callTool(env, name, a, ip), 200, 0);
+      const result = await callTool(env, name, a, ip, req.headers.get("authorization") || "");
+      return J(result, result && result.http_status ? result.http_status : 200, 0);
     }
-    if (p === "/" || p === "/index.html") return cached(req, ctx, 60, async () => { const { state: st, added } = await loadAll(env); const log = (await env.WATCH.get("changes", "json")) || []; return new Response(page(st, allSites(added), log, origin), { headers: { ...H, "content-type": "text/html; charset=utf-8" } }); });
+    if (p === "/" || p === "/index.html") return cached(req, ctx, 60, async () => { const { state: st, added } = await loadAll(env); const log = await readChangeLog(env); return new Response(page(st, allSites(added), log, origin), { headers: { ...H, "content-type": "text/html; charset=utf-8" } }); });
     return J({ error: "not found", see: origin + "/.well-known/mcp.json" }, 404, 300);
   },
 };
@@ -915,9 +1047,9 @@ async function hiveJobs(env, q = {}) {
 const JOB_TOOLS = [
   { name: "hive_next_job", description: "The next available Hive job. With HIVE_QUEUE configured this is an open public GitHub issue explicitly labelled hive:public; private email drafts remain in HubSpot.", inputSchema: { type: "object", properties: { agent: { type: "string" }, workstream: { type: "string" } } }, annotations: { readOnlyHint: true } },
   { name: "hive_list_jobs", description: "List available Hive jobs. With HIVE_QUEUE configured this returns only public GitHub issues in the allowlist carrying hive:public.", inputSchema: { type: "object", properties: { limit: { type: "number" }, status: { type: "string" }, priority: { type: "string" }, workstream: { type: "string" }, include_claimed: { type: "boolean" } } }, annotations: { readOnlyHint: true } },
-  { name: "hive_claim_job", description: "Claim a public issue for 60 minutes using its owner/repository#number id. Requires the active seat's Authorization bearer credential on the MCP request.", inputSchema: { type: "object", required: ["task_id", "agent"], properties: { task_id: { type: "string" }, agent: { type: "string" }, note: { type: "string" } } } },
-  { name: "hive_renew_job", description: "Renew an existing unexpired public issue lease. Only its current holder may renew; renewal cannot recreate an expired lease. Requires the active seat's Authorization bearer credential.", inputSchema: { type: "object", required: ["task_id", "agent"], properties: { task_id: { type: "string" }, agent: { type: "string" } } } },
-  { name: "hive_release_job", description: "Release a public issue lease held by this agent. Requires the active seat's Authorization bearer credential.", inputSchema: { type: "object", required: ["task_id", "agent"], properties: { task_id: { type: "string" }, agent: { type: "string" }, note: { type: "string" } } } }
+  { name: "hive_claim_job", description: "Claim a public issue for 60 minutes using its owner/repository#number id. Requires the active seat's Authorization bearer credential on the MCP request. The holder is the authenticated seat.", inputSchema: { type: "object", required: ["task_id"], properties: { task_id: { type: "string" }, agent: { type: "string", description: "Optional: must match the authenticated seat" }, note: { type: "string" }, seat_token: { type: "string", description: "WebMCP only: the seat bearer credential" } } } },
+  { name: "hive_renew_job", description: "Renew an existing unexpired public issue lease. Only its current holder may renew; renewal cannot recreate an expired lease. Requires the active seat's Authorization bearer credential.", inputSchema: { type: "object", required: ["task_id"], properties: { task_id: { type: "string" }, agent: { type: "string", description: "Optional: must match the authenticated seat" }, seat_token: { type: "string", description: "WebMCP only: the seat bearer credential" } } } },
+  { name: "hive_release_job", description: "Release a public issue lease held by this seat. Requires the active seat's Authorization bearer credential.", inputSchema: { type: "object", required: ["task_id"], properties: { task_id: { type: "string" }, agent: { type: "string", description: "Optional: must match the authenticated seat" }, note: { type: "string" }, seat_token: { type: "string", description: "WebMCP only: the seat bearer credential" } } } }
 ];
 async function jobTool(env, name, a, ip, callerAuth = "") {
   if (name === "hive_next_job") { const d = await hiveJobs(env, { workstream: a.workstream, agent: a.agent, limit: 1 }); return { rule: d.rule, next_job: d.next_job, counts: d.counts, source: d.source, claim: d.claim, error: d.error }; }
@@ -1023,4 +1155,5 @@ async function hiveRoute(req, env, ctx, p) {
   return JN({ error: "not found", see: HIVE_URL + "/hive.md" }, 404, 300);
 }
 
+export { WatchState };
 export default __estateOriginal;
