@@ -22,6 +22,8 @@ const watchAuth = await readFile(path.join(sourceDir, "watch-auth.js"), "utf8");
 const watchValidate = await readFile(path.join(sourceDir, "watch-validate.js"), "utf8");
 const watchStateCore = await readFile(path.join(sourceDir, "watch-state-core.js"), "utf8");
 const watchState = await readFile(path.join(sourceDir, "watch-state.js"), "utf8");
+const watchCors = await readFile(path.join(sourceDir, "watch-cors.js"), "utf8");
+const watchJson = await readFile(path.join(sourceDir, "watch-json.js"), "utf8");
 const swarm = await readFile(path.join(sourceDir, "swarm.js"), "utf8");
 const swarmEntry = await readFile(path.join(sourceDir, "swarm-entry.js"), "utf8");
 
@@ -31,6 +33,8 @@ if (!index.includes('import SEEDTXT from "./seed.txt";') ||
     !index.includes('from "./watch-auth.js"') ||
     !index.includes('from "./watch-validate.js"') ||
     !index.includes('from "./watch-state.js"') ||
+    !index.includes('from "./watch-cors.js"') ||
+    !index.includes('from "./watch-json.js"') ||
     !index.includes("export { WatchState }")) {
   throw new Error("Worker module imports and packaging inputs do not agree");
 }
@@ -47,6 +51,8 @@ await writeFile(path.join(outDir, "watch-auth.js"), watchAuth);
 await writeFile(path.join(outDir, "watch-validate.js"), watchValidate);
 await writeFile(path.join(outDir, "watch-state-core.js"), watchStateCore);
 await writeFile(path.join(outDir, "watch-state.js"), watchState);
+await writeFile(path.join(outDir, "watch-cors.js"), watchCors);
+await writeFile(path.join(outDir, "watch-json.js"), watchJson);
 await writeFile(path.join(outDir, "swarm.js"), swarm);
 await writeFile(path.join(outDir, "swarm-entry.js"), swarmEntry);
 

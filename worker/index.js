@@ -10,6 +10,8 @@ import { publicQueueJobs, publicQueueLease } from "./hive-public-queue.js";
 import { authenticateSeat, isWriteTool } from "./watch-auth.js";
 import { MCP_BODY_MAX, validateJsonRpcMessage, validateJsonRpcPayload, validateToolArguments } from "./watch-validate.js";
 import { WatchState } from "./watch-state.js";
+import { corsPreflight, withCors } from "./watch-cors.js";
+import { readJsonBody } from "./watch-json.js";
 const SEED = JSON.parse(SEEDTXT);
 const VER = "1.1.0";
 const PERIOD_MIN = 5;          // cron interval
@@ -664,7 +666,7 @@ const __estateOriginal = {
   async scheduled(ev, env, ctx) { await cron(env, ctx, ev); },
   async fetch(req, env, ctx) {
     const u = new URL(req.url); const p = u.pathname; const origin = u.origin; const ip = req.headers.get("cf-connecting-ip") || "";
-    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: H });
+    if (req.method === "OPTIONS") return corsPreflight(req);
     if (HIVE_HOST.test(u.hostname)) return hiveRoute(req, env, ctx, p);
     if (p === "/hive" || p === "/hive.md" || p === "/hive.txt" || p === "/hive.json") return hiveRoute(req, env, ctx, p);
     if (p === "/mcp") { if (req.method === "POST") return mcp(env, req, ip); return J({ info: "MCP streamable HTTP endpoint: POST JSON-RPC 2.0 here (initialize, tools/list, tools/call). Discovery: /.well-known/mcp.json" }, 200, 300); }
@@ -685,7 +687,7 @@ const __estateOriginal = {
     if (p === "/feed.xml") return cached(req, ctx, 120, async () => new Response(feed(await readChangeLog(env), origin), { headers: { ...H, "content-type": "application/atom+xml; charset=utf-8" } }));
     if (p.startsWith("/api/")) {
       const name = p.slice(5); if (!TOOLS.some((t) => t.name === name)) return J({ error: "unknown tool", tools: TOOLS.map((t) => t.name) }, 404, 0);
-      let a = q; if (req.method === "POST") { try { a = { ...q, ...(await req.json()) }; } catch {} }
+      let a = q; if (req.method === "POST") { const parsed = await readJsonBody(req); if (!parsed.ok) return J({ error: parsed.error }, 400, 0); a = { ...q, ...parsed.value }; }
       if (["add_site", "log_update", "claim_baton", "release_baton"].includes(name) && req.method !== "POST") return J({ error: "POST a JSON body" }, 405, 0);
       const result = await callTool(env, name, a, ip, req.headers.get("authorization") || "");
       return J(result, result && result.http_status ? result.http_status : 200, 0);
