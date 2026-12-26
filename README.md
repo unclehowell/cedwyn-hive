@@ -28,6 +28,10 @@ Do not send application changes to the historical branch. Site-wide registry, sh
 
 `SPLIT.json` records the original split/copy provenance from 5 November 2026. It is not the active source-of-truth pointer while the root manifest says `deploy: repo`.
 
+## Candle-auction protocol
+
+GitHub-issue candle auctions are documented in [docs/CANDLE-AUCTION.md](docs/CANDLE-AUCTION.md). Issue #68 is the protocol home and stays open while the protocol runs. The canonical public-safe ledger is [hive/candle-auction/LEDGER.md](hive/candle-auction/LEDGER.md). `python3 tools/verify_candle_auction.py` and `.github/workflows/candle-auction-check.yml` are read-only: they verify commit-reveal candles, agent identity, keeper/bidder separation and claim-to-closure, and they never close issues or post comments.
+
 ## Previews
 
 Cloudflare Pages builds this repository itself (project `cedwyn-hive`): `main` at https://cedwyn-hive.pages.dev/ and every
