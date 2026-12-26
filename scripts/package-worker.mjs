@@ -18,28 +18,20 @@ const index = await readFile(path.join(sourceDir, "index.js"), "utf8");
 const seed = await readFile(path.join(sourceDir, "seed.txt"), "utf8");
 const pipeline = await readFile(path.join(sourceDir, "pipeline.js"), "utf8");
 const hiveQueue = await readFile(path.join(sourceDir, "hive-public-queue.js"), "utf8");
+const watchAuth = await readFile(path.join(sourceDir, "watch-auth.js"), "utf8");
+const watchValidate = await readFile(path.join(sourceDir, "watch-validate.js"), "utf8");
+const watchStateCore = await readFile(path.join(sourceDir, "watch-state-core.js"), "utf8");
+const watchState = await readFile(path.join(sourceDir, "watch-state.js"), "utf8");
 const swarm = await readFile(path.join(sourceDir, "swarm.js"), "utf8");
 const swarmEntry = await readFile(path.join(sourceDir, "swarm-entry.js"), "utf8");
-const extraModules = [
-  "agents-md.js",
-  "watch-cors.js",
-  "watch-json.js",
-  "watch-auth.js",
-  "watch-capacity.js",
-  "watch-cas.js",
-  "baton-core.js",
-  "watch-baton-store.js",
-  "watch-state.js",
-  "candle-auction.js"
-];
-const extraSources = {};
-for (const name of extraModules) extraSources[name] = await readFile(path.join(sourceDir, name), "utf8");
 
 if (!index.includes('import SEEDTXT from "./seed.txt";') ||
     !index.includes('import PIPELINE_JS from "./pipeline.txt";') ||
     !index.includes('from "./hive-public-queue.js"') ||
+    !index.includes('from "./watch-auth.js"') ||
+    !index.includes('from "./watch-validate.js"') ||
     !index.includes('from "./watch-state.js"') ||
-    !index.includes('from "./agents-md.js"')) {
+    !index.includes("export { WatchState }")) {
   throw new Error("Worker module imports and packaging inputs do not agree");
 }
 if (!swarmEntry.includes('import base from "./index.js";') ||
@@ -51,8 +43,11 @@ await writeFile(path.join(outDir, "index.js"), index);
 await writeFile(path.join(outDir, "seed.txt"), normalizeFinalLineEnding(seed));
 await writeFile(path.join(outDir, "pipeline.txt"), normalizeFinalLineEnding(pipeline));
 await writeFile(path.join(outDir, "hive-public-queue.js"), hiveQueue);
+await writeFile(path.join(outDir, "watch-auth.js"), watchAuth);
+await writeFile(path.join(outDir, "watch-validate.js"), watchValidate);
+await writeFile(path.join(outDir, "watch-state-core.js"), watchStateCore);
+await writeFile(path.join(outDir, "watch-state.js"), watchState);
 await writeFile(path.join(outDir, "swarm.js"), swarm);
 await writeFile(path.join(outDir, "swarm-entry.js"), swarmEntry);
-for (const name of extraModules) await writeFile(path.join(outDir, name), extraSources[name]);
 
 process.stdout.write("Packaged ghf-watch Worker modules to .worker-build/ghf-watch (monitor entry: index.js; swarm entry: swarm-entry.js)\n");

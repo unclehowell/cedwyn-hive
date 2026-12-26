@@ -1,30 +1,36 @@
 # Watch MCP hardening
 
-Source: `worker/index.js` plus the modules under `worker/watch-*.js`, `worker/baton-core.js` and `worker/agents-md.js`.
+This note describes the source changes for `ghf-watch` (`worker/index.js` and the Watch MCP modules). It is not a deployment. The live Worker entrypoint remains `worker/index.js`. Do not switch `ghf-watch` to `worker/swarm-entry.js` until issues #59 and #70 are resolved.
 
-This branch does **not** deploy `ghf-watch` and does **not** change production routes.
+## What changed
 
-## Security
+- Write tools (`add_site`, `log_update`, `claim_baton`, `release_baton`, `hive_claim_job`, `hive_renew_job`, `hive_release_job`) require a per-seat bearer credential from `HIVE_QUEUE_AGENT_TOKENS`.
+- Seat identity is derived from that credential with a constant-time comparison. A caller-supplied `agent` value is accepted only when it matches the authenticated seat.
+- Read-only MCP discovery (`initialize`, `tools/list`, `ping`) and the read tools remain unauthenticated.
+- CORS allows the `authorization` header.
+- Baton claims, change-log appends, added sites and write rate limits use a SQLite Durable Object (`WatchState`, binding `WATCH_STATE`) so concurrent updates are serialised.
+- Expired batons are swept: the holder is cleared, expiry is recorded, and an expired baton cannot be released to flip the turn.
+- JSON-RPC requests must use version `2.0`. Batches are capped at 10. Schema-required fields, including `note` on `release_baton`, are enforced at runtime.
+- `/agents.md` documents all 15 live tools.
 
-- CORS allows only HTTPS origins on `bucklerfamily.estate` and its subdomains. Allowed request headers include `Authorization`, `Content-Type`, MCP session headers, `X-Watch-Agent` and `X-Watch-Token`.
-- Write tools fail closed unless `WATCH_AGENT_TOKENS` (or Hive `HIVE_QUEUE_AGENT_TOKENS`) is configured.
-- The token is bound to the named agent, so a caller cannot self-declare another identity.
-- `POST` bodies that are `null`, malformed, or non-objects return HTTP 400.
+## Cloudflare configuration required before any deployment
 
-Write tools: `add_site`, `log_update`, `claim_baton`, `release_baton`, `hive_claim_job`, `hive_renew_job`, `hive_release_job`.
+These steps are for whoever holds the Cloudflare account. This pull request does not deploy.
 
-## State
+1. Keep the existing `ghf-watch` routes, cron trigger, `WATCH` KV namespace and current secrets.
+2. Keep the Worker main module as the packaged `index.js`. Do not point it at `swarm-entry.js`.
+3. Add a SQLite Durable Object class `WatchState` and bind it as `WATCH_STATE`. Wrangler shape (documentation only) is in `worker/wrangler.jsonc`:
+   - binding: `{ "name": "WATCH_STATE", "class_name": "WatchState" }`
+   - migration: `{ "tag": "watch-state-v1", "new_sqlite_classes": ["WatchState"] }`
+4. Confirm secret `HIVE_QUEUE_AGENT_TOKENS` is present on `ghf-watch`: a JSON object mapping each active seat name (`Tab`, `ChatGPT`, `Grok`, `Claude`, `Instinct`, and any later seated agent) to its own high-entropy bearer token. Never commit or print the values.
+5. Keep `HIVE_QUEUE` and `HIVE_QUEUE_TOKEN` as they are today for the public issue queue.
+6. Package with `node scripts/package-worker.mjs`. The package now includes `watch-auth.js`, `watch-validate.js`, `watch-state-core.js` and `watch-state.js` beside `index.js`.
+7. After a separately authorised deployment, the Durable Object imports existing KV `baton`, `added` and `changes` keys once.
 
-- Baton claim/release/expiry run through the `WatchState` Durable Object when `WATCH_STATE` is bound.
-- Without that binding, baton documents use CAS version checks and return HTTP 409 on conflict.
-- Daily KV write-cap exhaustion returns an explicit capacity error instead of dropping the write.
-- Expired batons are cleared on read, claim, release, cron sweep and commit handling.
+If `WATCH_STATE` or `HIVE_QUEUE_AGENT_TOKENS` is missing, write tools fail closed. Monitor reads continue from KV.
 
-## Deploy notes (for the reviewer; not executed here)
+## Out of scope
 
-1. Package with `node scripts/package-worker.mjs`.
-2. Bind Durable Object `WATCH_STATE` → class `WatchState` (SQLite).
-3. Put secret `WATCH_AGENT_TOKENS` as a JSON object of agent name to token.
-4. Do not deploy from this pull request.
-
-`/agents.md` lists all 15 live MCP tools.
+- Switching the live entrypoint to the swarm wrapper.
+- Deploying to Cloudflare.
+- Changing production routes or rotating secrets in this pull request.

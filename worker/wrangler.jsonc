@@ -1,19 +1,23 @@
 {
+  // Documentation-only Wrangler shape for ghf-watch. This repository does not
+  // deploy the Worker. Keep the live entrypoint as worker/index.js; do not
+  // switch it to swarm-entry.js until issues #59 and #70 are resolved.
+  // Replace the KV id with the existing WATCH namespace; never create a new one
+  // for this change. Add the SQLite Durable Object binding before deploying.
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "ghf-watch",
   "main": "index.js",
-  "compatibility_date": "2026-12-26",
+  "compatibility_date": "2026-11-06",
+  "workers_dev": true,
   "durable_objects": {
     "bindings": [
       { "name": "WATCH_STATE", "class_name": "WatchState" }
     ]
   },
   "migrations": [
-    { "tag": "v-watch-state-1", "new_sqlite_classes": ["WatchState"] }
+    { "tag": "watch-state-v1", "new_sqlite_classes": ["WatchState"] }
   ],
-  "observability": {
-    "enabled": true,
-    "logs": { "enabled": true, "invocation_logs": true },
-    "traces": { "enabled": true }
+  "triggers": {
+    "crons": ["*/5 * * * *"]
   }
 }

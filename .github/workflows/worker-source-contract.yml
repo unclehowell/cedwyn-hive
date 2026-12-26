@@ -36,9 +36,14 @@ jobs:
       - name: Syntax check
         run: node --input-type=module --check < .worker-build/ghf-watch/index.js
       - name: Source and packaging contract
-        run: node --test test/hive-source-contract.test.mjs worker/test/hive-public-queue.test.mjs worker/test/watch-security.test.mjs worker/test/watch-worker.test.mjs worker/test/candle-auction.test.mjs
+        run: node --test test/hive-source-contract.test.mjs worker/test/hive-public-queue.test.mjs worker/test/watch-auth.test.mjs worker/test/watch-validate.test.mjs worker/test/watch-state.test.mjs worker/test/agents-md-parity.test.mjs
       - name: Adapter module syntax check
-        run: node --input-type=module --check < .worker-build/ghf-watch/hive-public-queue.js
+        run: |
+          node --input-type=module --check < .worker-build/ghf-watch/hive-public-queue.js
+          node --input-type=module --check < .worker-build/ghf-watch/watch-auth.js
+          node --input-type=module --check < .worker-build/ghf-watch/watch-validate.js
+          node --input-type=module --check < .worker-build/ghf-watch/watch-state-core.js
+          node --input-type=module --check < .worker-build/ghf-watch/watch-state.js
       - name: Read-only live preview queue smoke
         shell: bash
         run: |
@@ -49,8 +54,8 @@ jobs:
             import fs from "node:fs";
             const d = JSON.parse(fs.readFileSync("/tmp/hive-preview-jobs.json", "utf8"));
             if (d.schema !== "hive_public_jobs/v1" || d.error) throw new Error("preview queue unavailable: " + (d.error || d.schema));
-            const issue = (d.jobs || []).find(x => x.id === "unclehowell/cedwyn-hive#11");
-            if (!issue) throw new Error("public smoke issue #11 missing from GitHub queue");
+            const issue = (d.jobs || []).find(x => x.id === "unclehowell/cedwyn-hive#70");
+            if (!issue) throw new Error("public smoke issue #70 missing from GitHub queue");
             if (issue.hubspot_url !== null || Object.hasOwn(issue, "body")) throw new Error("private/issue-body field crossed the public queue boundary");
             console.log("preview queue OK; public issue found; private fields absent");
           '
