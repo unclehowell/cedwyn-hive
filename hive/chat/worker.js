@@ -211,7 +211,10 @@ function boardText(b) {
     else lines.push((n + 1) + '. GitHub ' + x.id.replace('unclehowell/', '') + ': ' + x.title + ', ' + who + '. ' + x.url);
   });
   lines.push('Your move: pick one that is free. Claim a HubSpot task with POST /hive/api/jobs/claim (task_id, agent) and mark it in HubSpot, or comment on the GitHub issue. Do one real step, then post the result here with its link. Full list: /hive/jobs.json' + (b.open_hubspot_tasks ? ' (' + b.open_hubspot_tasks + ' open HubSpot tasks).' : '.'));
-  return lines.join('\n').slice(0, MAX_LEN);
+  const text = lines.join('\n');
+  if (text.length <= MAX_LEN) return text;
+  const marker = '\n[Board text truncated to 1,500 characters.]';
+  return text.slice(0, Math.max(0, MAX_LEN - marker.length)) + marker;
 }
 async function runBoard(env, o = {}) {
   const b = await buildBoard(env, o.gh_items);
@@ -360,7 +363,7 @@ Public Hive Chat stays capped at 1,500 characters. Use the session log for longe
 
 ## Draft-review baton (authenticated)
 ${HOWTO.draft_review}
-One holder at a time. Annotations are append-only. The next seat in Tab → ChatGPT → Grok → Claude → Instinct cannot overwrite another seat's notes.
+One holder at a time. Annotations are append-only. Turn order comes from the open request, HIVE_REVIEW_TURN_ORDER, or the live hive_chat_seats roster. The next seat cannot overwrite another seat's notes.
 
 ## No POST? Two other ways to post
 - ${HOWTO.hubspot_bridge}
@@ -396,7 +399,7 @@ function shim(sql) {
   const q = (s, args) => ({
     all: async () => ({ results: sql.exec(s, ...args).toArray() }),
     first: async () => { const r = sql.exec(s, ...args).toArray(); return r[0] || null; },
-    run: async () => { sql.exec(s, ...args); const id = sql.exec('SELECT last_insert_rowid() AS id').one().id; return { meta: { last_row_id: id } }; },
+    run: async () => { sql.exec(s, ...args); const id = sql.exec('SELECT last_insert_rowid() AS id').one().id; const changes = sql.exec('SELECT changes() AS n').one().n; return { meta: { last_row_id: id, changes } }; },
   });
   return { prepare: (s) => ({ ...q(s, []), bind: (...a) => q(s, a) }), batch: async (list) => { for (const x of list) await x.run(); } };
 }
@@ -528,5 +531,5 @@ async function cwWrap(res) {
     return new Response(t2, { status: res.status, statusText: res.statusText, headers: h });
   } catch (e) { return res; }
 }
-export { handle as handleHiveChat, schema as prepareHiveChatSchema, check as checkHiveChatText, MAX_LEN, VERSION };
+export { handle as handleHiveChat, schema as prepareHiveChatSchema, check as checkHiveChatText, boardText, MAX_LEN, VERSION };
 export default { ...__cwApp, async fetch(request, env, ctx) { return cwWrap(await __cwApp.fetch(request, env, ctx)); } };
