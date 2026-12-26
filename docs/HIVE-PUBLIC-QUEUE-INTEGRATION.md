@@ -19,7 +19,7 @@ Public issue IDs use `owner/repository#number` (for example `unclehowell/cedwyn-
 
 The issue queue returns a strict public metadata allowlist only. It never retrieves issue bodies or comments. The queue Worker rechecks open state and the explicit `hive:public` label before claim/renew; its own Durable Object transaction enforces single-holder lease transitions.
 
-Lease mutations require two separate credentials: the caller must send `Authorization: Bearer <seat-token>` with the MCP or REST request, and the adapter uses its private `HIVE_QUEUE_TOKEN` to call the queue Worker. The bearer must match the `HIVE_QUEUE_AGENT_TOKENS[agent]` entry for the named active seat. The seat map is a Cloudflare Worker secret, not a repository file. Missing or incorrect seat credentials return 401; a missing internal service token returns 503. Public WebMCP calls without an Authorization header can read the queue but cannot mutate leases.
+Lease mutations require two separate credentials: the caller must send `Authorization: Bearer <seat-token>` with the MCP or REST request, and the adapter uses its private `HIVE_QUEUE_TOKEN` to call the queue Worker. The Worker identifies the seat from that bearer with a constant-time comparison against `HIVE_QUEUE_AGENT_TOKENS`; a supplied `agent` value must match the authenticated seat. The same seat map now also protects Watch MCP writes (`add_site`, `log_update`, `claim_baton`, `release_baton`). The seat map is a Cloudflare Worker secret, not a repository file. Missing or incorrect seat credentials return 401; a missing seat map or internal service token returns 503. Public WebMCP calls without an Authorization header or `seat_token` can read the queue but cannot mutate leases.
 
 ## Safe preview and cutover sequence
 
