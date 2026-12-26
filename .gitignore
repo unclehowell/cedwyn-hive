@@ -1,0 +1,6 @@
+.worker-build/
+node_modules/
+auction/state/
+.wrangler/
+__pycache__/
+*.pyc

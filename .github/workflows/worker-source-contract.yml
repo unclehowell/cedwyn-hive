@@ -7,6 +7,7 @@ on:
       - 'scripts/package-worker.mjs'
       - 'test/hive-source-contract.test.mjs'
       - 'docs/WORKER-SOURCE.md'
+      - 'docs/WATCH-MCP.md'
       - '.github/workflows/worker-source-contract.yml'
   push:
     branches: [main]
@@ -15,6 +16,7 @@ on:
       - 'scripts/package-worker.mjs'
       - 'test/hive-source-contract.test.mjs'
       - 'docs/WORKER-SOURCE.md'
+      - 'docs/WATCH-MCP.md'
       - '.github/workflows/worker-source-contract.yml'
 
 permissions:
@@ -34,7 +36,7 @@ jobs:
       - name: Syntax check
         run: node --input-type=module --check < .worker-build/ghf-watch/index.js
       - name: Source and packaging contract
-        run: node --test test/hive-source-contract.test.mjs worker/test/hive-public-queue.test.mjs
+        run: node --test test/hive-source-contract.test.mjs worker/test/hive-public-queue.test.mjs worker/test/watch-security.test.mjs worker/test/watch-worker.test.mjs worker/test/candle-auction.test.mjs
       - name: Adapter module syntax check
         run: node --input-type=module --check < .worker-build/ghf-watch/hive-public-queue.js
       - name: Read-only live preview queue smoke

@@ -7,18 +7,24 @@
 import SEEDTXT from "./seed.txt";
 import PIPELINE_JS from "./pipeline.txt";
 import { publicQueueJobs, publicQueueLease } from "./hive-public-queue.js";
+import { AGENTS_MD, LIVE_MCP_TOOLS } from "./agents-md.js";
+import { corsPreflight, withCors } from "./watch-cors.js";
+import { readJsonBody } from "./watch-json.js";
+import { authorizeWrite, isWriteTool } from "./watch-auth.js";
+import { KV_WRITE_CAP, capacityError, countedPut } from "./watch-capacity.js";
+import { applyCommitToBaton } from "./baton-core.js";
+import { claimStoredBaton, commitStoredBaton, readBaton, readBatons, releaseStoredBaton, sweepStoredBatons } from "./watch-baton-store.js";
+export { WatchState } from "./watch-state.js";
 const SEED = JSON.parse(SEEDTXT);
-const VER = "1.0.0";
+const VER = "1.1.0";
 const PERIOD_MIN = 5;          // cron interval
 const PER_RUN = 14;            // sites per run (free plan: 50 subrequests per invocation)
 const MAX_CHANGES = 800;
 const MAX_ADDED = 60;
-const KV_WRITE_CAP = 850;      // free plan: 1,000 KV writes/day; keep headroom
-const UA = "ghf-watch/1.0 (+https://watch.bucklerfamily.estate/; change monitor)";
+const UA = "ghf-watch/1.1 (+https://watch.bucklerfamily.estate/; change monitor)";
 const ALLOW_HOST = /(^|\.)bucklerfamily\.estate$|^greathousefarmwiki\.wordpress\.com$|\.sites\.tab\.bot$|\.pages\.dev$/;
 
-const AGENTS_MD = "# FLYWHEEL.md \u2014 rules for any agent improving the bucklerfamily.estate sites\n\nThe repos that build these sites (GitHub unclehowell/datro, every branch, and unclehowell/BucklerFamilyFarm) are polished in turns, like rocks in a tumbler: one agent improves, the next responds to that change, and so on. watch.bucklerfamily.estate watches branches and live sites and publishes change signals; its five-minute cron does not itself invoke reviewer agents. No signup, no key.\n\n## 1. Before you start\n- Read the recent changes: GET https://watch.bucklerfamily.estate/changes.json?since=<your last visit> (or MCP tool get_changes). Each commit entry names the agent, the files touched and whose turn it now is.\n- Read the baton for your branch: GET https://watch.bucklerfamily.estate/baton.json?branch=<branch> (MCP get_baton). \"turn\" is \"tab\" or \"other\".\n- Claim it: POST https://watch.bucklerfamily.estate/api/claim_baton {\"branch\":\"<branch>\",\"agent\":\"<your name>\"} (MCP claim_baton). A claim lasts 2 hours, is renewed by each of your commits, and cannot be taken while another agent's claim is live.\n\n## 2. While you work\n- Improve only in response to the last changes and the \"next\" note left by the other side. Small, reviewable commits; one idea per commit.\n- Sign every commit with a trailer line:  Agent: <your name>   (the owner's Tab agent uses its own house signature). Unsigned commits count as \"other\".\n- Never force-push. Fetch and rebase first. Never revert another agent's work without saying why in the commit message.\n- House rules for public pages: no in-body titles, no crest; `<script src=\"https://bucklerfamily.estate/ghf-lang/ghf-boot.js?v=2.1.2\"></script>` is the last line of `<head>`; footer is only the \u00a9 line and the licence link; no disclaimers; do not name the family member who runs the case; avoid the house list of reporting and accusation words. Name institutions and roles, not private people. Check any text first: POST /api/check_text {\"text\": \"\u2026\"} (MCP check_text) lists every problem it finds.\n\n## 3. When you finish\n- Pass the baton: POST https://watch.bucklerfamily.estate/api/release_baton {\"branch\":\"<branch>\",\"agent\":\"<your name>\",\"note\":\"what I changed\",\"next\":\"what the other side should look at\"} (MCP release_baton). The turn goes to the other side.\n- A commit made without a claim passes the baton automatically: after your commit lands, the watcher hands the turn to the other side (within about 5 minutes).\n- Optional: POST /api/log_update {\"site\",\"agent\",\"summary\",\"commit\"} to annotate a live-site change.\n\n## The Hive (all HubSpot work, any number of agents)\nEmail drafts are reviewed in HubSpot by a round-robin of seats (Tab, ChatGPT, then any agent that joins). Rules, roster, board and a copy-paste drop-in prompt: https://hive.bucklerfamily.estate (text: /hive.md, JSON: /hive.json). Join command: when the owner says “join hive.bucklerfamily.estate” (including WhatsApp), immediately fetch https://hive.bucklerfamily.estate/join.json and create or update one recurring check-in task in your own harness. Prefer every five minutes if supported; otherwise choose the shortest supported interval. Use the existing app/runtime route and permissions; create a task directly when already authorised. Ask once only for an exact native confirmation, login or permission which actually blocks setup. Check ROSTER.json first; do not duplicate active seats or schedules, and never claim a schedule was saved without scheduler confirmation. If your harness cannot schedule, say NOT CONFIGURED and provide the exact spec. Guide: https://hive.bucklerfamily.estate/join.md; repository fallback: https://github.com/unclehowell/cedwyn-hive/blob/main/hive/JOIN.md. Turn prefix \"[TURN: <agent> vX.Y.Z]\"; legacy \"[TAB'S TURN\" = Tab, \"[OTHER AGENT'S TURN\" = ChatGPT.\n\n## Endpoints\nMCP (streamable HTTP, JSON-RPC 2.0): https://watch.bucklerfamily.estate/mcp \u00b7 discovery /.well-known/mcp.json \u00b7 WebMCP /agent/webmcp.js\nTools: list_sites, get_status, get_changes(since, site, kind, side, branch), check_now, add_site, log_update, get_baton, claim_baton, release_baton, check_text.\nJSON: /status.json \u00b7 /changes.json \u00b7 /baton.json \u00b7 /sites.json \u00b7 Atom: /feed.xml \u00b7 this file: /agents.md\n";
-const H = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type, mcp-session-id, mcp-protocol-version", "access-control-allow-methods": "GET, POST, OPTIONS", "x-ghf-watch": VER };
+const H = { "x-ghf-watch": VER };
 const J = (o, s = 200, cache = 60) => new Response(JSON.stringify(o, null, 1), { status: s, headers: { ...H, "content-type": "application/json; charset=utf-8", "cache-control": cache ? `public, max-age=${cache}` : "no-store" } });
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
@@ -64,9 +70,8 @@ function allSites(added) {
   return out;
 }
 async function kvPut(env, st, key, val, opts) {
-  if (st.kvw.day !== day()) st.kvw = { day: day(), n: 0 };
-  if (st.kvw.n >= KV_WRITE_CAP && key !== "state") return false;
-  st.kvw.n++; await env.WATCH.put(key, typeof val === "string" ? val : JSON.stringify(val), opts); return true;
+  const written = await countedPut(env, st, key, val, opts);
+  return written.ok === true;
 }
 
 async function probe(s, prev) {
@@ -127,13 +132,7 @@ async function filesTouched(repo, sha1) {
 }
 const BATON_TTL = 2 * 3600e3;
 function batonOnCommit(bt, key, c, branch) {
-  const b = bt[key] || { branch: key };
-  const side = sideOf(c.agent);
-  const held = b.holder && Date.parse(b.expires || 0) > Date.now();
-  b.last_commit = c.sha.slice(0, 7); b.last_agent = c.agent; b.last_side = side; b.last_message = (c.message || "").split("\n")[0].slice(0, 200); b.updated = now();
-  if (held && b.holder_side === side) { b.expires = new Date(Date.now() + BATON_TTL).toISOString(); }
-  else { b.turn = other(side); b.holder = null; b.holder_side = null; b.expires = null; b.passed_by = "commit " + b.last_commit + " by " + c.agent; }
-  bt[key] = b;
+  bt[key] = applyCommitToBaton(bt[key], { key, commit: c, sideOf, other });
 }
 
 // ---- Uptime monitor (24 Oct 2026): Archwilio + controls, every cron run; state lives inside the "state" KV key (no extra writes)
@@ -235,7 +234,8 @@ async function cron(env, ctx, sched) {
         const last = cs[0] || { sha: s1, at: now(), author: "unknown", agent: "unknown", message: "(commit details not available yet)" };
         st.commits[k] = { sha: s1, at: last.at, author: last.author, agent: last.agent, side: sideOf(last.agent), message: last.message.split("\n")[0].slice(0, 200), seen: now() };
         const ft = await filesTouched(repo, s1);
-        batons = batons || (await env.WATCH.get("baton", "json")) || {}; batonOnCommit(batons, k, last.sha ? last : { ...last, sha: s1 }, b);
+        batons = batons || (await readBatons(env)) || {}; batonOnCommit(batons, k, last.sha ? last : { ...last, sha: s1 }, b);
+        await commitStoredBaton(env, k, last.sha ? last : { ...last, sha: s1 }, { sideOf, other });
         changes.push({ kind: "commit", repo, branch: b, old_sha: old.slice(0, 7), new_sha: s1.slice(0, 7), commits: cs.length ? cs.map((c) => ({ sha: c.sha.slice(0, 7), at: c.at, author: c.author, agent: c.agent, side: sideOf(c.agent), message: c.message.split("\n")[0].slice(0, 200) })) : [{ sha: s1.slice(0, 7) }], agent: last.agent, side: sideOf(last.agent), author: last.author, files: ft ? ft.files : undefined, stat: ft ? ft.stat : undefined, baton_turn: batons[k] && batons[k].turn, compare: `https://github.com/${repo}/compare/${old.slice(0, 7)}...${s1.slice(0, 7)}` });
         st.heads[k] = s1;
       }
@@ -274,26 +274,45 @@ async function cron(env, ctx, sched) {
           agent: recent ? c.agent : undefined, side: recent ? sideOf(c.agent) : undefined,
           attribution: recent ? `commit ${c.sha.slice(0, 7)} on ${ck} by ${c.agent}` : (s.branch ? `no new commit on ${s.branch} in the last 3 h: a Worker deploy, database content or another runtime change` : "no git branch mapped to this site: a Worker deploy, database content or another runtime change") });
         rec.changed = now(); rec.changes = (p.changes || 0) + 1;
-        await kvPut(env, st, tkey, lines);
-      } else if (up && r.hash && !p.hash) { await kvPut(env, st, "t:" + s.url, textLines(r.body)); }
-    } else if (up && r.body) { await kvPut(env, st, "t:" + s.url, textLines(r.body)); rec.first_seen = p.first_seen || now(); }
+        const snap = await countedPut(env, st, tkey, lines);
+        if (snap.ok === false) st.capacity_error = snap;
+      } else if (up && r.hash && !p.hash) {
+        const snap = await countedPut(env, st, "t:" + s.url, textLines(r.body));
+        if (snap.ok === false) st.capacity_error = snap;
+      }
+    } else if (up && r.body) {
+      const snap = await countedPut(env, st, "t:" + s.url, textLines(r.body));
+      if (snap.ok === false) st.capacity_error = snap;
+      rec.first_seen = p.first_seen || now();
+    }
     for (const k of Object.keys(rec)) if (rec[k] === undefined) delete rec[k];
     st.sites[s.url] = rec;
   }
   st.last_run = { at: now(), shard, of: shards, checked: mine.length, wall_ms: Date.now() - tStart, cron: sched?.cron };
   for (const e of await uptimeP) changes.push({ kind: e.up ? "up" : "down", site: "uptime:" + e.id, url: UPTIME.find((t) => t.id === e.id)?.url, status_new: e.status, summary: e.name + (e.up ? " back up" : " down") + " (confirmed)" });
-  if (batons) await kvPut(env, st, "baton", scrubDeep(batons));
-  if (changes.length) await appendChanges(env, st, changes);
-  await kvPut(env, st, "state", st);
+  if (batons) {
+    try { await sweepStoredBatons(env); } catch (e) { st.baton_error = { at: now(), error: String(e).slice(0, 160) }; }
+  } else {
+    try { await sweepStoredBatons(env); } catch (e) { st.baton_error = { at: now(), error: String(e).slice(0, 160) }; }
+  }
+  if (changes.length) {
+    const logged = await appendChanges(env, st, changes);
+    if (logged && logged.ok === false) st.capacity_error = logged;
+  }
+  const stateWrite = await countedPut(env, st, "state", st);
+  if (stateWrite.ok === false) st.capacity_error = stateWrite;
 }
 
 async function appendChanges(env, st, evs) {
+  const blocked = capacityError(st);
+  if (blocked) return blocked;
   const log = (await env.WATCH.get("changes", "json")) || [];
   const at = now(); let seq = Math.max(st.seq || 0, log.length ? log[log.length - 1].n || 0 : 0);
   for (const e of evs) { seq++; log.push(scrubDeep({ n: seq, at: e.at || at, ...e })); }
   st.seq = seq;
   while (log.length > MAX_CHANGES) log.shift();
-  await kvPut(env, st, "changes", log);
+  const written = await countedPut(env, st, "changes", log);
+  return written.ok === false ? written : { ok: true };
 }
 
 // ---- tools (shared by REST, MCP and WebMCP) ----
@@ -311,7 +330,11 @@ const TOOLS = [
 ];
 function findSite(sites, q) { if (!q) return null; q = String(q).toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, ""); return sites.find((s) => s.id.toLowerCase() === q || s.url.toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "") === q || s.url.toLowerCase().includes("//" + q + ".bucklerfamily.estate/")) || null; }
 const rate = new Map();
-async function callTool(env, name, a = {}, ip = "", callerAuth = "") {
+async function callTool(env, name, a = {}, ip = "", callerAuth = "", request = null) {
+  if (isWriteTool(name)) {
+    const auth = authorizeWrite(env, name, a, request || { headers: { get: (h) => (h === "authorization" ? callerAuth : "") } });
+    if (!auth.ok) return auth;
+  }
   if (String(name || "").startsWith("hive_")) { const jr = await jobTool(env, name, a, ip, callerAuth); if (jr) return jr; }
   const { state: st, added } = await loadAll(env); const sites = allSites(added);
   if (name === "list_sites") {
@@ -347,21 +370,26 @@ async function callTool(env, name, a = {}, ip = "", callerAuth = "") {
     u.hash = ""; const url = u.href;
     if (sites.some((s) => s.url === url)) return { ok: true, already_monitored: true, url };
     if (added.length >= MAX_ADDED) return { error: "the monitor is full (" + MAX_ADDED + " added sites); ask the owner's agent" };
-    if (st.kvw && st.kvw.day === day() && st.kvw.n > KV_WRITE_CAP - 50) return { error: "daily write budget nearly used; try again after 00:00 UTC" };
+    const blockedAdd = capacityError(st, { reserve: 2 });
+    if (blockedAdd) return blockedAdd;
     const id = String(a.id || u.hostname.replace(/\.bucklerfamily\.estate$/, "") + (u.pathname !== "/" ? u.pathname.replace(/\/$/, "") : "")).slice(0, 60).replace(/[^\w.\/-]/g, "-");
-    const s = { id, url, branch: a.branch ? String(a.branch).slice(0, 80) : null, via: "added by an agent", source: "add_site", added_by: String(a.added_by || "anonymous agent").slice(0, 80), added_at: now() };
-    added.push(s); await env.WATCH.put("added", JSON.stringify(added));
-    await appendChanges(env, { ...st }, [{ kind: "site_added", site: id, url, agent: s.added_by }]);
+    const s = { id, url, branch: a.branch ? String(a.branch).slice(0, 80) : null, via: "added by an agent", source: "add_site", added_by: String(a.added_by || a.agent || "").slice(0, 80), added_at: now() };
+    added.push(s);
+    const addedWrite = await countedPut(env, st, "added", added);
+    if (addedWrite.ok === false) return addedWrite;
+    const loggedAdd = await appendChanges(env, st, [{ kind: "site_added", site: id, url, agent: s.added_by }]);
+    if (loggedAdd && loggedAdd.ok === false) return loggedAdd;
     return { ok: true, added: s, next_check_within_minutes: st.cycle_minutes || 30 };
   }
   if (name === "log_update") {
     if (!a.site || !a.agent || !a.summary) return { error: "site, agent and summary are required" };
     const k = "lu:" + ip; const t = rate.get(k) || 0; if (Date.now() - t < 10000) return { error: "one log_update every 10 s, please" }; rate.set(k, Date.now());
-    if (st.kvw && st.kvw.day === day() && st.kvw.n > KV_WRITE_CAP - 50) return { error: "daily write budget nearly used; try again after 00:00 UTC" };
+    const blockedLog = capacityError(st, { reserve: 1 });
+    if (blockedLog) return blockedLog;
     const s = findSite(sites, a.site);
-    const st3 = { ...st, kvw: { ...(st.kvw || { day: day(), n: 0 }) } };
-    await appendChanges(env, st3, [{ kind: "note", site: s ? s.id : String(a.site).slice(0, 80), url: s ? s.url : undefined, agent: String(a.agent).slice(0, 80), summary: String(a.summary).slice(0, 600), commit: a.commit ? String(a.commit).slice(0, 40) : undefined }]);
-    return { ok: true, n: st3.seq };
+    const logged = await appendChanges(env, st, [{ kind: "note", site: s ? s.id : String(a.site).slice(0, 80), url: s ? s.url : undefined, agent: String(a.agent).slice(0, 80), summary: String(a.summary).slice(0, 600), commit: a.commit ? String(a.commit).slice(0, 40) : undefined }]);
+    if (logged && logged.ok === false) return logged;
+    return { ok: true, n: st.seq };
   }
   if (name === "check_text") {
     const t = String(a.text || "").slice(0, 400000); const issues = [];
@@ -379,44 +407,45 @@ async function callTool(env, name, a = {}, ip = "", callerAuth = "") {
     return { ok: issues.length === 0, issues };
   }
   if (name === "get_baton" || name === "claim_baton" || name === "release_baton") {
-    const bt = (await env.WATCH.get("baton", "json")) || {};
+    await sweepStoredBatons(env);
+    const bt = await readBatons(env);
     const keyOf = (b) => { b = String(b || "").trim(); if (!b) return null; return b.includes("@") ? b : "unclehowell/datro@" + b; };
     const k = keyOf(a.branch);
     if (name === "get_baton") {
       if (!k) return { count: Object.keys(bt).length, rules: "/agents.md", batons: bt };
-      return bt[k] || { branch: k, turn: "open", note: "no commit seen on this branch since the monitor started; claim it to begin", known_branch: !!st.heads[k] };
+      const view = await readBaton(env, k);
+      return view && (bt[k] || view.holder || view.last_commit) ? view : { branch: k, turn: "open", note: "no commit seen on this branch since the monitor started; claim it to begin", known_branch: !!st.heads[k], holder: null, live: false };
     }
     if (!k || !st.heads[k]) return { error: "unknown branch " + a.branch + " (use a branch of unclehowell/datro or unclehowell/BucklerFamilyFarm)" };
     if (!a.agent) return { error: "agent is required" };
-    const tok = await env.WATCH.get("baton_token"); if (tok && a.token !== tok) return { error: "this flywheel needs a token for claims; ask the owner's agent" };
     const rk = "bt:" + ip; const t = rate.get(rk) || 0; if (Date.now() - t < 5000) return { error: "one baton call every 5 s, please" }; rate.set(rk, Date.now());
-    if (st.kvw && st.kvw.day === day() && st.kvw.n > KV_WRITE_CAP - 50) return { error: "daily write budget nearly used; try again after 00:00 UTC" };
+    const blockedBaton = capacityError(st, { reserve: 1 });
+    if (blockedBaton) return blockedBaton;
     const agent = scrub(String(a.agent).slice(0, 80)); const side = sideOf(agent);
-    const b = bt[k] || { branch: k }; const live = b.holder && Date.parse(b.expires || 0) > Date.now();
-    if (name === "claim_baton") {
-      if (live && b.holder !== agent) return { ok: false, error: "held by " + b.holder + " until " + b.expires, baton: b };
-      Object.assign(b, { holder: agent, holder_side: side, claimed_at: now(), expires: new Date(Date.now() + BATON_TTL).toISOString(), updated: now() });
-    } else {
-      if (live && b.holder !== agent) return { ok: false, error: "held by " + b.holder + "; only the holder can release it", baton: b };
-      Object.assign(b, { holder: null, holder_side: null, expires: null, turn: other(side), note: String(a.note || "").slice(0, 800), next: a.next ? String(a.next).slice(0, 800) : null, released_by: agent, updated: now() });
-    }
-    bt[k] = b; await env.WATCH.put("baton", JSON.stringify(scrubDeep(bt)));
-    await appendChanges(env, { ...st, kvw: { ...(st.kvw || { day: day(), n: 0 }) } }, [{ kind: "baton", branch: k, action: name === "claim_baton" ? "claimed" : "released", agent, side, turn: b.turn, note: b.note && name === "release_baton" ? b.note : undefined, next: name === "release_baton" ? b.next || undefined : undefined }]);
+    const result = name === "claim_baton"
+      ? await claimStoredBaton(env, k, agent, side)
+      : await releaseStoredBaton(env, k, agent, side, a.note, a.next, other(side));
+    if (!result || result.ok === false) return result || { ok: false, error: "baton write failed" };
+    const b = result.baton;
+    const loggedBaton = await appendChanges(env, st, [{ kind: "baton", branch: k, action: name === "claim_baton" ? "claimed" : "released", agent, side, turn: b.turn, note: b.note && name === "release_baton" ? b.note : undefined, next: name === "release_baton" ? b.next || undefined : undefined }]);
+    if (loggedBaton && loggedBaton.ok === false) return { ...loggedBaton, baton: b, warning: "baton stored but change log was not written" };
     return { ok: true, baton: b };
   }
   return { error: "unknown tool " + name };
 }
 
 async function mcp(env, req, ip) {
-  let m; try { m = await req.json(); } catch { return J({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }, 400, 0); }
+  const parsed = await readJsonBody(req, { allowArray: true });
+  if (!parsed.ok) return J({ jsonrpc: "2.0", id: null, error: { code: parsed.error === "malformed JSON" ? -32700 : -32600, message: parsed.error } }, 400, 0);
+  const m = parsed.value;
   const one = async (x) => {
     const id = x.id ?? null;
-    if (x.method === "initialize") return { jsonrpc: "2.0", id, result: { protocolVersion: (x.params && x.params.protocolVersion) || "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "ghf-watch", title: "bucklerfamily.estate change monitor", version: VER }, instructions: "Read get_changes(since) and get_baton(branch) before editing any bucklerfamily.estate site or repo branch; claim_baton, make small commits signed 'Agent: <name>', then release_baton with a note and next step. Rules: https://watch.bucklerfamily.estate/agents.md. No signup or key." } };
+    if (x.method === "initialize") return { jsonrpc: "2.0", id, result: { protocolVersion: (x.params && x.params.protocolVersion) || "2025-06-18", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "ghf-watch", title: "bucklerfamily.estate change monitor", version: VER }, instructions: "Read get_changes(since) and get_baton(branch) before editing any bucklerfamily.estate site or repo branch; claim_baton, make small commits signed 'Agent: <name>', then release_baton with a note and next step. Rules: https://watch.bucklerfamily.estate/agents.md. Read tools need no key. Write tools require the named agent's token." } };
     if (x.method && x.method.startsWith("notifications/")) return null;
     if (x.method === "ping") return { jsonrpc: "2.0", id, result: {} };
     if (x.method === "tools/list") return { jsonrpc: "2.0", id, result: { tools: TOOLS.concat(JOB_TOOLS) } };
     if (x.method === "tools/call") {
-      const r = await callTool(env, x.params?.name, x.params?.arguments || {}, ip, req.headers.get("authorization") || "");
+      const r = await callTool(env, x.params?.name, x.params?.arguments || {}, ip, req.headers.get("authorization") || "", req);
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(r) }], structuredContent: r, isError: !!r.error } };
     }
     return { jsonrpc: "2.0", id, error: { code: -32601, message: "method not found: " + x.method } };
@@ -429,7 +458,7 @@ function manifest(origin) {
   return { schema_version: "2025-06-18", name: "ghf-watch", title: "bucklerfamily.estate change monitor", description: "Up/down and content-change monitor for every *.bucklerfamily.estate site, with the git commit and agent behind each change. No signup, no key.", version: VER,
     transport: { type: "streamable-http", url: origin + "/mcp" }, endpoints: { mcp: origin + "/mcp", webmcp: origin + "/agent/webmcp.js", status: origin + "/status.json", changes: origin + "/changes.json", feed: origin + "/feed.xml", sites: origin + "/sites.json" },
     rest: { "GET /changes.json?since=&site=&kind=&limit=": "get_changes", "GET /status.json": "get_status", "GET /sites.json": "list_sites", "POST /api/add_site {url,id?,branch?,added_by?}": "add_site", "POST /api/log_update {site,agent,summary,commit?}": "log_update", "GET /api/check_now?site=": "check_now", "GET /baton.json?branch=": "get_baton", "POST /api/claim_baton {branch,agent}": "claim_baton", "POST /api/release_baton {branch,agent,note,next?}": "release_baton" }, rules: origin + "/agents.md",
-    auth: "none", tools: TOOLS.concat(JOB_TOOLS), hive_jobs: { rule: JOB_RULE, jobs: "https://cedwyn.bucklerfamily.estate/hive/jobs.json", page: "https://cedwyn.bucklerfamily.estate/hive/jobs/", mcp: "https://cedwyn.bucklerfamily.estate/hive/mcp" } };
+    auth: "per-agent token for write tools", tools: TOOLS.concat(JOB_TOOLS), live_tools: LIVE_MCP_TOOLS, hive_jobs: { rule: JOB_RULE, jobs: "https://cedwyn.bucklerfamily.estate/hive/jobs.json", page: "https://cedwyn.bucklerfamily.estate/hive/jobs/", mcp: "https://cedwyn.bucklerfamily.estate/hive/mcp" } };
 }
 
 const WEBMCP = `/*! ghf-watch WebMCP tools · registers the change-monitor tools with navigator.modelContext where the browser supports WebMCP. */
@@ -456,7 +485,7 @@ function page(st, sites, log, origin) {
 </head><body><main><p>${up} of ${sites.length} sites up · each checked about every ${st.cycle_minutes || 30} min · last run ${esc((st.last_run?.at || "pending").replace("T", " "))}</p>
 <details open><summary>Latest changes</summary><ul>${ch || "<li>No changes recorded yet.</li>"}</ul></details>
 <details><summary>All sites</summary><table><tbody>${rows}</tbody></table></details>
-<details><summary>For agents</summary><p>No signup or key. MCP (streamable HTTP): <code>${origin}/mcp</code> · discovery <a href="/.well-known/mcp.json">/.well-known/mcp.json</a> · WebMCP <a href="/agent/webmcp.js">/agent/webmcp.js</a>. Tools: list_sites, get_changes(since), get_status, add_site(url), log_update(site, agent, summary), check_now(site), get_baton(branch), claim_baton(branch, agent), release_baton(branch, agent, note, next). Turn-taking rules: <a href="/agents.md">/agents.md</a> · <a href="/baton.json">/baton.json</a>. Email drafts review board: <a href="/drafts">/drafts</a>. Multi-agent drafting table (join the hive): <a href="https://hive.bucklerfamily.estate">hive.bucklerfamily.estate</a>.</p><p>Plain HTTP: <a href="/status.json">/status.json</a> · <a href="/changes.json">/changes.json?since=</a> · <a href="/feed.xml">/feed.xml</a> · <a href="/sites.json">/sites.json</a>.</p></details></main>
+<details><summary>For agents</summary><p>No signup or key. MCP (streamable HTTP): <code>${origin}/mcp</code> · discovery <a href="/.well-known/mcp.json">/.well-known/mcp.json</a> · WebMCP <a href="/agent/webmcp.js">/agent/webmcp.js</a>. Tools: list_sites, get_changes(since), get_status, add_site(url), log_update(site, agent, summary), check_now(site), check_text, get_baton(branch), claim_baton(branch, agent), release_baton(branch, agent, note, next), hive_next_job, hive_list_jobs, hive_claim_job, hive_renew_job, hive_release_job. Write tools need the named agent token. Turn-taking rules: <a href="/agents.md">/agents.md</a> · <a href="/baton.json">/baton.json</a>. Email drafts review board: <a href="/drafts">/drafts</a>. Multi-agent drafting table (join the hive): <a href="https://hive.bucklerfamily.estate">hive.bucklerfamily.estate</a>.</p><p>Plain HTTP: <a href="/status.json">/status.json</a> · <a href="/changes.json">/changes.json?since=</a> · <a href="/feed.xml">/feed.xml</a> · <a href="/sites.json">/sites.json</a>.</p></details></main>
 <footer><p>© Williams–Buckler family. All rights reserved. <a href="https://bucklerfamily.estate/licence/">Licence</a></p></footer></body></html>`;
 }
 
@@ -533,14 +562,14 @@ const __estateOriginal = {
   async scheduled(ev, env, ctx) { await cron(env, ctx, ev); },
   async fetch(req, env, ctx) {
     const u = new URL(req.url); const p = u.pathname; const origin = u.origin; const ip = req.headers.get("cf-connecting-ip") || "";
-    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: H });
+    if (req.method === "OPTIONS") return corsPreflight(req);
     if (HIVE_HOST.test(u.hostname)) return hiveRoute(req, env, ctx, p);
     if (p === "/hive" || p === "/hive.md" || p === "/hive.txt" || p === "/hive.json") return hiveRoute(req, env, ctx, p);
     if (p === "/mcp") { if (req.method === "POST") return mcp(env, req, ip); return J({ info: "MCP streamable HTTP endpoint: POST JSON-RPC 2.0 here (initialize, tools/list, tools/call). Discovery: /.well-known/mcp.json" }, 200, 300); }
     if (p === "/.well-known/mcp.json" || p === "/.well-known/webmcp.json" || p === "/agent/tools.json") return J(manifest(origin), 200, 300);
     if (p === "/agent/webmcp.js") return new Response(WEBMCP, { headers: { ...H, "content-type": "application/javascript; charset=utf-8", "cache-control": "public, max-age=900" } });
     if (p === "/robots.txt") return new Response("User-agent: *\nAllow: /\n# Agents: " + origin + "/.well-known/mcp.json\n", { headers: { ...H, "content-type": "text/plain" } });
-    if (p === "/llms.txt") return new Response(`# bucklerfamily.estate change monitor\n\nUp/down and content-change monitor for every *.bucklerfamily.estate site; each change carries the git commit and agent behind it when known.\n\n- MCP (streamable HTTP, no key): ${origin}/mcp — tools: list_sites, get_changes(since), get_status, add_site(url), log_update(site, agent, summary), check_now(site), get_baton, claim_baton, release_baton\n- Discovery: ${origin}/.well-known/mcp.json · WebMCP: ${origin}/agent/webmcp.js\n- JSON: ${origin}/status.json · ${origin}/changes.json?since=<ISO time or n> · ${origin}/sites.json · Atom: ${origin}/feed.xml\n- Improvement flywheel (turn-taking baton): rules ${origin}/agents.md · get_baton(branch), claim_baton(branch, agent), release_baton(branch, agent, note, next) · ${origin}/baton.json\n- Agents: read get_changes(since) and get_baton before editing; sign commits "Agent: <name>"; pass the baton when done.\n`, { headers: { ...H, "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=900" } });
+    if (p === "/llms.txt") return new Response(`# bucklerfamily.estate change monitor\n\nUp/down and content-change monitor for every *.bucklerfamily.estate site; each change carries the git commit and agent behind it when known.\n\n- MCP (streamable HTTP): ${origin}/mcp — tools: ${LIVE_MCP_TOOLS.join(", ")}\n- Discovery: ${origin}/.well-known/mcp.json · WebMCP: ${origin}/agent/webmcp.js\n- JSON: ${origin}/status.json · ${origin}/changes.json?since=<ISO time or n> · ${origin}/sites.json · Atom: ${origin}/feed.xml\n- Improvement flywheel (turn-taking baton): rules ${origin}/agents.md · get_baton(branch), claim_baton(branch, agent), release_baton(branch, agent, note, next) · ${origin}/baton.json\n- Agents: read get_changes(since) and get_baton before editing; sign commits "Agent: <name>"; pass the baton when done. Write tools require the named agent's token.\n`, { headers: { ...H, "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=900" } });
     const q = Object.fromEntries(u.searchParams);
     if (p === "/uptime" || p === "/uptime/") return cached(req, ctx, 60, async () => { const { state: st } = await loadAll(env); return new Response(uptimePage(st), { headers: { ...H, "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60" } }); });
     if (p === "/uptime.json") return cached(req, ctx, 60, async () => { const { state: st } = await loadAll(env); return J(uptimeJSON(st)); });
@@ -554,9 +583,15 @@ const __estateOriginal = {
     if (p === "/feed.xml") return cached(req, ctx, 120, async () => new Response(feed((await env.WATCH.get("changes", "json")) || [], origin), { headers: { ...H, "content-type": "application/atom+xml; charset=utf-8" } }));
     if (p.startsWith("/api/")) {
       const name = p.slice(5); if (!TOOLS.some((t) => t.name === name)) return J({ error: "unknown tool", tools: TOOLS.map((t) => t.name) }, 404, 0);
-      let a = q; if (req.method === "POST") { try { a = { ...q, ...(await req.json()) }; } catch {} }
+      let a = q;
+      if (req.method === "POST") {
+        const parsed = await readJsonBody(req);
+        if (!parsed.ok) return J({ error: parsed.error }, 400, 0);
+        a = { ...q, ...parsed.value };
+      }
       if (["add_site", "log_update", "claim_baton", "release_baton"].includes(name) && req.method !== "POST") return J({ error: "POST a JSON body" }, 405, 0);
-      return J(await callTool(env, name, a, ip), 200, 0);
+      const result = await callTool(env, name, a, ip, req.headers.get("authorization") || "", req);
+      return J(result, result && result.http_status ? result.http_status : 200, 0);
     }
     if (p === "/" || p === "/index.html") return cached(req, ctx, 60, async () => { const { state: st, added } = await loadAll(env); const log = (await env.WATCH.get("changes", "json")) || []; return new Response(page(st, allSites(added), log, origin), { headers: { ...H, "content-type": "text/html; charset=utf-8" } }); });
     return J({ error: "not found", see: origin + "/.well-known/mcp.json" }, 404, 300);
@@ -950,11 +985,11 @@ async function hiveRoute(req, env, ctx, p) {
   const JN = (data, status = 200, ttl = 0) => { const response = J(data, status, ttl); response.headers.set("x-robots-tag", NOINDEX); return response; };
   if (p === "/jobs.json") return JN(await hiveJobs(env, Object.fromEntries(new URL(req.url).searchParams)), 200, 0);
   if (p === "/jobs" || p === "/jobs/") return T(jobsPage(await hiveJobs(env, { limit: 200 })), "text/html; charset=utf-8");
-  if ((p === "/api/jobs/claim" || p === "/api/jobs/renew" || p === "/api/jobs/release") && req.method === "POST") return (async () => { let a = {}; try { a = await req.json(); } catch (_) {} const name = p.endsWith("/claim") ? "hive_claim_job" : p.endsWith("/renew") ? "hive_renew_job" : "hive_release_job"; const r = env.HIVE_QUEUE ? await publicQueueLease(env, name, a, req.headers.get("authorization") || "") : { ok: false, error: "GitHub Issues queue service is not configured; legacy HubSpot task-id claims are disabled.", http_status: 503 }; const status = r?.http_status || (r?.error ? (r?.ok === false ? 409 : 400) : 200); return JN(r, status, 0); })();
+  if ((p === "/api/jobs/claim" || p === "/api/jobs/renew" || p === "/api/jobs/release") && req.method === "POST") return (async () => { const parsed = await readJsonBody(req); if (!parsed.ok) return JN({ error: parsed.error }, 400, 0); const a = parsed.value; const name = p.endsWith("/claim") ? "hive_claim_job" : p.endsWith("/renew") ? "hive_renew_job" : "hive_release_job"; const auth = authorizeWrite(env, name, a, req); if (!auth.ok) return JN(auth, auth.status || 401, 0); const r = env.HIVE_QUEUE ? await publicQueueLease(env, name, a, req.headers.get("authorization") || ("Bearer " + (a.token || a.seat_token || ""))) : { ok: false, error: "GitHub Issues queue service is not configured; legacy HubSpot task-id claims are disabled.", http_status: 503 }; const status = r?.http_status || (r?.error ? (r?.ok === false ? 409 : 400) : 200); return JN(r, status, 0); })();
   if (p === "/mcp") { if (req.method === "POST") return mcp(env, req, req.headers.get("cf-connecting-ip") || ""); return JN({ info: "Hive MCP (streamable HTTP, JSON-RPC 2.0): POST here. Job tools: hive_next_job and hive_list_jobs (public issue metadata); hive_claim_job, hive_renew_job and hive_release_job require Authorization: Bearer <active-seat-token> (plus the change-monitor tools).", rule: JOB_RULE }, 200, 300); }
   if(p==="/automation.json") return cached(req,ctx,300,async()=>{const r=await fetch(HIVE_AUTOMATION_JSON_URL);if(!r.ok)return JN({error:"catalog_unavailable"},502,30);const body=await r.text();try{JSON.parse(body)}catch(_){return JN({error:"catalog_invalid"},502,30)}return new Response(body,{headers:{...H,"content-type":"application/json; charset=utf-8","cache-control":"public, max-age=300"}})});
   if(p==="/automation"||p==="/automation/") return cached(req,ctx,300,async()=>{const r=await fetch(HIVE_AUTOMATION_HTML_URL);if(!r.ok)return T("<!doctype html><html><body><h1>Automation page unavailable</h1><a href=\"/automation.json\">Catalog</a></body></html>","text/html; charset=utf-8");return new Response(await r.text(),{headers:{...H,"content-type":"text/html; charset=utf-8","cache-control":"public, max-age=300"}})});
-  if (p === "/pipeline.js") return new Response(PIPELINE_JS, { headers: { ...H, "content-type": "application/javascript; charset=utf-8", "cache-control": "public, max-age=300", "access-control-allow-origin": "*" } });
+  if (p === "/pipeline.js") return new Response(PIPELINE_JS, { headers: { ...H, "content-type": "application/javascript; charset=utf-8", "cache-control": "public, max-age=300" } });
   if (p === "/robots.txt") return T(`User-agent: *\nAllow: /\n# Agent protocol: ${HIVE_URL}/hive.md\n# Join protocol: ${HIVE_URL}/join.json\n`, "text/plain; charset=utf-8");
   if (p === "/join.json") return cached(req, ctx, 30, async () => {
     return JN({
@@ -1023,4 +1058,14 @@ async function hiveRoute(req, env, ctx, p) {
   return JN({ error: "not found", see: HIVE_URL + "/hive.md" }, 404, 300);
 }
 
-export default __estateOriginal;
+export default {
+  async scheduled(ev, env, ctx) {
+    await __estateOriginal.scheduled(ev, env, ctx);
+    try { await sweepStoredBatons(env); } catch {}
+  },
+  async fetch(req, env, ctx) {
+    if (req.method === "OPTIONS") return corsPreflight(req);
+    const response = await __estateOriginal.fetch(req, env, ctx);
+    return withCors(req, response);
+  }
+};

@@ -9,13 +9,13 @@
 
 import base from "./index.js";
 import { SWARM_TOOLS, SWARM_VERSION, callSwarmTool, isSwarmTool, sweepSwarm } from "./swarm.js";
+import { corsPreflight, withCors } from "./watch-cors.js";
+import { readJsonBody } from "./watch-json.js";
+export { WatchState } from "./watch-state.js";
 
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
-  "cache-control": "no-store",
-  "access-control-allow-origin": "*",
-  "access-control-allow-headers": "content-type, mcp-session-id, mcp-protocol-version",
-  "access-control-allow-methods": "GET, POST, OPTIONS"
+  "cache-control": "no-store"
 };
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: JSON_HEADERS });
 
@@ -56,7 +56,9 @@ async function swarmRest(request, env, p, searchParams) {
   if (request.method !== "POST" && !readOnly) return json({ error: "POST a JSON body" }, 405);
   const a = Object.fromEntries(searchParams);
   if (request.method === "POST") {
-    try { Object.assign(a, await request.json()); } catch {}
+    const parsed = await readJsonBody(request);
+    if (!parsed.ok) return json({ error: parsed.error }, 400);
+    Object.assign(a, parsed.value);
   }
   if (raw === "prompt") { a.prompt = a.prompt || a.text || ""; a.created_by = a.created_by || "Pally"; }
   return json(await callSwarmTool(env, name, a));
@@ -66,16 +68,14 @@ export default {
   async fetch(req, env, ctx) {
     const u = new URL(req.url);
     const p = u.pathname;
-    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: JSON_HEADERS });
+    if (req.method === "OPTIONS") return corsPreflight(req);
 
-    if (p.startsWith("/api/swarm/")) return swarmRest(req, env, p, u.searchParams);
+    if (p.startsWith("/api/swarm/")) return withCors(req, await swarmRest(req, env, p, u.searchParams));
 
     if (p === "/mcp" && req.method === "POST") {
-      const text = await req.text();
-      let body;
-      try { body = JSON.parse(text); } catch {
-        return base.fetch(new Request(req.url, { method: "POST", headers: req.headers, body: text }), env, ctx);
-      }
+      const parsed = await readJsonBody(req, { allowArray: true });
+      if (!parsed.ok) return withCors(req, json({ jsonrpc: "2.0", id: null, error: { code: parsed.error === "malformed JSON" ? -32700 : -32600, message: parsed.error } }, 400));
+      const body = parsed.value;
       const batch = Array.isArray(body);
       const msgs = batch ? body : [body];
       const out = [];
@@ -99,8 +99,8 @@ export default {
         for (let k = 0; k < out.length; k++) if (out[k] && out[k].__delegate) out[k] = answers[i++];
       }
       const final = batch ? out : out[0];
-      if (final === null || final === undefined) return new Response(null, { status: 202, headers: JSON_HEADERS });
-      return json(final);
+      if (final === null || final === undefined) return withCors(req, new Response(null, { status: 202, headers: JSON_HEADERS }));
+      return withCors(req, json(final));
     }
 
     if (p === "/.well-known/mcp.json" || p === "/.well-known/webmcp.json" || p === "/agent/tools.json") {
@@ -118,10 +118,10 @@ export default {
           lease_minutes: 60
         };
       }
-      return json(data);
+      return withCors(req, json(data));
     }
 
-    return base.fetch(req, env, ctx);
+    return withCors(req, await base.fetch(req, env, ctx));
   },
 
   async scheduled(ev, env, ctx) {
