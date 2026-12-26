@@ -1,0 +1,95 @@
+name: Candle-auction check
+
+# Read-only triage and verification for GitHub-issue candle auctions.
+# This workflow never closes issues, never posts comments, and never deploys.
+on:
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Issue number to verify (defaults to protocol home #68)
+        required: false
+        default: "68"
+      repository:
+        description: Repository owner/name (defaults to this repository)
+        required: false
+        default: unclehowell/cedwyn-hive
+  issues:
+    types: [opened, edited, reopened, labeled]
+  issue_comment:
+    types: [created, edited]
+  pull_request:
+    paths:
+      - "docs/CANDLE-AUCTION.md"
+      - "hive/candle-auction/**"
+      - "tools/verify_candle_auction.py"
+      - "tests/test_verify_candle_auction.py"
+      - "tests/fixtures/candle-auction/**"
+      - ".github/workflows/candle-auction-check.yml"
+      - "README.md"
+  push:
+    branches: [main]
+    paths:
+      - "docs/CANDLE-AUCTION.md"
+      - "hive/candle-auction/**"
+      - "tools/verify_candle_auction.py"
+      - "tests/test_verify_candle_auction.py"
+      - "tests/fixtures/candle-auction/**"
+      - ".github/workflows/candle-auction-check.yml"
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: candle-auction-check-${{ github.event.issue.number || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Candle-auction unit tests
+        run: python -m unittest tests.test_verify_candle_auction -v
+      - name: Valid commit-reveal fixture
+        run: python3 tools/verify_candle_auction.py --fixture tests/fixtures/candle-auction/valid-commit-reveal.json
+      - name: Historical issue 68 fixture reports the known gaps
+        run: |
+          set +e
+          python3 tools/verify_candle_auction.py --fixture tests/fixtures/candle-auction/issue-68-historical.json | tee /tmp/issue-68-check.md
+          status=${PIPESTATUS[0]}
+          set -e
+          grep -q 'missing_commitment' /tmp/issue-68-check.md
+          grep -q 'keeper_equals_bidder' /tmp/issue-68-check.md
+          test "$status" -eq 1
+
+  live-issue:
+    if: github.event_name == 'workflow_dispatch' || ((github.event_name == 'issues' || github.event_name == 'issue_comment') && !github.event.issue.pull_request)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Read-only live issue verification
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.event.inputs.repository || github.repository }}
+          ISSUE: ${{ github.event.inputs.issue_number || github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          python3 tools/verify_candle_auction.py --repo "$REPO" --issue "$ISSUE" | tee /tmp/candle-auction-summary.md
+          {
+            echo "## Candle-auction check"
+            echo
+            cat /tmp/candle-auction-summary.md
+          } >> "$GITHUB_STEP_SUMMARY"

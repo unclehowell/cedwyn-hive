@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/unclehowell/cedwyn-hive/hive/candle-auction/state.schema.json",
+  "title": "Candle-auction per-issue state",
+  "description": "Public-safe claim-to-closure state for one GitHub work issue. Protocol home issue #68 is not stored as a completed work auction.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "issue",
+    "round",
+    "kind",
+    "window_open",
+    "window_end",
+    "keeper",
+    "commitment",
+    "bids",
+    "updated_at"
+  ],
+  "properties": {
+    "schema": { "const": "candle_auction_state/v1" },
+    "issue": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$"
+    },
+    "round": { "type": "integer", "minimum": 1 },
+    "kind": { "enum": ["work", "protocol_home"] },
+    "window_open": { "type": "string", "format": "date-time" },
+    "window_end": { "type": "string", "format": "date-time" },
+    "candle_window_start": { "type": "string", "format": "date-time" },
+    "candle_window_end": { "type": "string", "format": "date-time" },
+    "keeper": { "type": "string", "minLength": 1 },
+    "commitment": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "reveal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["candle_fall_at", "nonce", "revealed_at"],
+      "properties": {
+        "candle_fall_at": { "type": "string", "format": "date-time" },
+        "nonce": { "type": "string", "pattern": "^[a-f0-9]{32,}$" },
+        "revealed_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "bids": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["agent", "comment_id", "posted_at"],
+        "properties": {
+          "agent": { "type": "string", "minLength": 1 },
+          "comment_id": { "type": "integer", "minimum": 1 },
+          "posted_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    },
+    "winner": { "type": ["string", "null"] },
+    "remedy": { "type": ["string", "null"] },
+    "evidence": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "pull_request": { "type": "string" },
+        "commit": { "type": "string", "pattern": "^[a-f0-9]{7,40}$" },
+        "comment_id": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "work_issue_state": { "enum": ["open", "closed"] },
+    "updated_at": { "type": "string", "format": "date-time" }
+  }
+}
