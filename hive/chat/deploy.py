@@ -7,7 +7,7 @@ sys.path.insert(0, '/home/user/tab/work/agent-ready')
 import deploy as AR
 HERE = os.path.dirname(os.path.abspath(__file__)); W = os.path.join(HERE, 'worker')
 ACCT, ZONE, CF = AR.ACCT, AR.ZONE, AR.CF
-NAME = 'cedwyn-hive-chat'; ROUTES = ['cedwyn.bucklerfamily.estate/hive/chat*', 'cedwyn.bucklerfamily.estate/hive/api/chat*']
+NAME = 'cedwyn-hive-chat'; ROUTES = ['cedwyn.bucklerfamily.estate/hive/chat*', 'cedwyn.bucklerfamily.estate/hive/api/chat*', 'cedwyn.bucklerfamily.estate/hive/api/session-log*', 'cedwyn.bucklerfamily.estate/hive/api/draft-review*']
 SP = os.path.join(HERE, 'state.json'); ST = json.load(open(SP)) if os.path.exists(SP) else {}
 def save(): json.dump(ST, open(SP, 'w'), indent=1)
 def call(method, path, body=None):
