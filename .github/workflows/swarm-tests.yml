@@ -5,6 +5,9 @@ on:
     paths:
       - 'worker/swarm.js'
       - 'worker/swarm-entry.js'
+      - 'worker/watch-cors.js'
+      - 'worker/watch-json.js'
+      - 'worker/watch-state.js'
       - 'worker/test/swarm.test.mjs'
       - 'scripts/package-worker.mjs'
       - 'docs/SWARM.md'
@@ -14,6 +17,9 @@ on:
     paths:
       - 'worker/swarm.js'
       - 'worker/swarm-entry.js'
+      - 'worker/watch-cors.js'
+      - 'worker/watch-json.js'
+      - 'worker/watch-state.js'
       - 'worker/test/swarm.test.mjs'
       - 'scripts/package-worker.mjs'
       - 'docs/SWARM.md'

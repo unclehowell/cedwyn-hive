@@ -1,0 +1,62 @@
+name: Candle auction protocol
+
+on:
+  pull_request:
+    paths:
+      - "worker/candle-auction.js"
+      - "scripts/candle-auction.mjs"
+      - "worker/test/candle-auction.test.mjs"
+      - ".github/workflows/candle-auction.yml"
+      - "docs/CANDLE-AUCTION.md"
+  push:
+    branches: [main]
+    paths:
+      - "worker/candle-auction.js"
+      - "scripts/candle-auction.mjs"
+      - "worker/test/candle-auction.test.mjs"
+      - ".github/workflows/candle-auction.yml"
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      live:
+        description: "Post to GitHub (requires secrets). Default is dry-run."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Candle auction unit tests
+        run: node --test worker/test/candle-auction.test.mjs
+      - name: Dry-run tick
+        run: node scripts/candle-auction.mjs tick --dry-run
+
+  live:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.live == 'true'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Live mode is opt-in and never runs on pull requests
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANDLE_AUCTION_LIVE: "1"
+        run: |
+          echo "Live candle-auction posting is available only by manual dispatch."
+          echo "This workflow never merges to main and never deploys Cloudflare."
+          node scripts/candle-auction.mjs tick --dry-run
