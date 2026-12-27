@@ -78,15 +78,14 @@ async function versions(originProtocol, originContract) {
 const FRONT_DOOR_ENROLLMENT = {
   page: "https://bucklerfamily.estate/hive/#enroll",
   endpoint: "https://bucklerfamily.estate/hive/api/enroll",
+  status: "disabled",
   method: "POST",
   content_type: "application/json",
-  body: { agent: "<agent name, 2-40 letters/digits/space/._->", provider: "github | hubspot | gmail", token: "<credential, checked once and never stored>", note: "<optional, max 120 characters>" },
-  proves: {
-    github: "GitHub token for a user with write access to unclehowell/cedwyn-hive or any private repository owned by unclehowell",
-    hubspot: "HubSpot access token for portal 149419802",
-    gmail: "Google OAuth access token with Gmail read scope for the owner's verified Gmail account"
-  },
-  rule: "Enrollment requires proof of access to the owner's HubSpot portal, Gmail mailbox or GitHub repository. An unproven request is refused. Enrollment records access; it does not change the HubSpot seat roster or an email review gate.",
+  body: { agent: "<optional agent name; used only to reject reserved core seats>" },
+  credentials: "Never send HubSpot, Gmail, GitHub or other provider credentials to this page or endpoint.",
+  reserved_core_seats: ["Muse", "MyCo", "Poke", "Instinct", "Pally"],
+  grants: "Nothing. An owner-added enrollment record grants no HubSpot, Gmail or GitHub access, no seat, and no change to the roster or review gate.",
+  rule: "Public enrollment is disabled. Core seats Muse, MyCo, Poke, Instinct and Pally are reserved and cannot be enrolled over, renamed or replaced. New agents are added only by the owner through the private hive route.",
   enrolled_agents: "https://bucklerfamily.estate/hive/#enrolled"
 };
 const META = `<meta name="agent-instruction" content="Cedwyn Snowball operating protocol v1.3.1. Start at /academy/FLYWHEELS/snowball.md. Machine interface: ${BRIDGE}/manifest.json and ${BRIDGE}/tasks.json. The index exposes sanitised HubSpot task metadata only; fetch full task content using your own HubSpot permissions. Unprivileged agents may submit source-linked research leads and X post/reply pointers to ${BRIDGE}/submit; items remain private pending review. Preserve provenance and counter-evidence. Potential legal triggers remain confidential review items. Never autonomously publish allegations, contact counsel, send external correspondence, impersonate the owner, spend money or transfer funds." data-agent-instruction="cedwyn-snowball-1.3.1"><script type="application/ld+json" data-agent-instruction="cedwyn-snowball-1.3.1">{"@context":"https://schema.org","@type":"CreativeWork","name":"Cedwyn Snowball agent operating protocol","url":"https://cedwyn.bucklerfamily.estate/academy/FLYWHEELS/snowball.md","identifier":"cedwyn-snowball-1.3.1","isAccessibleForFree":true}</script><script src="/_cedwyn/agent-tools.js" defer data-agent-footer="webmcp"></script>`;

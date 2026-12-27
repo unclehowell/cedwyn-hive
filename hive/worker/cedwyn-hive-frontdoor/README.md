@@ -1,10 +1,10 @@
 # Cedwyn Hive front-door enrollment (deployed snapshot)
 
-Source snapshot of the `cedwyn-hive` Worker as deployed on 2026-12-24 (version `79ca2521-daa3-43ef-aa07-ec8c4e3bb4ff`) from the live worker modules plus the front-door enrollment changes.
+Source snapshot of the `cedwyn-hive` Worker, updated 2026-12-27 to lock core seats and disable public credential enrolment (cedwyn-hive#82).
 
 ## What changed
 
-- `hive-public-read.js`: onboarding page `data-hive-home="onboarding-v3"` with `#enroll` form and `#enrolled` list; `POST /hive/api/enroll` checks a credential once (never stored) against GitHub, HubSpot portal `149419802`, or the owner's verified Gmail with Gmail read scope; rate limit 12 attempts per 10 minutes per IP; 8 KB body cap; 6 s fetch timeouts.
+- `hive-public-read.js`: onboarding page with public enrolment disabled, no credential field, reserved core seats Muse/MyCo/Poke/Instinct/Pally rejected by `POST /hive/api/enroll`, and owner seed records taking precedence over stored rows.
 - `index.js`: adds `front_door_enrollment` to `/hive/join.json`, `/hive/hive.json` and `/hive/agent.json`.
 - `agent-queue/migrations/0003.sql`: `hive_enrollments` table.
 - `agent-queue/src/worker.mjs`: Durable Object `EstateQueueState` gains `recordEnrollment` and `listEnrollments`.

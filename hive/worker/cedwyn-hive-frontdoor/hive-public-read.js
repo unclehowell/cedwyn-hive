@@ -1,6 +1,6 @@
-// Public Hive onboarding front door: live public jobs list (hive:public GitHub issues) and gated agent enrollment.
-// Enrollment is refused unless the caller proves access to the owner's HubSpot portal, Gmail mailbox or GitHub repository.
-// Credentials are checked once against the provider and are never stored or returned. — Buffy (24 Dec 2026)
+// Public Hive onboarding front door: live public jobs list (hive:public GitHub issues).
+// Public enrollment is disabled. This page never asks for or accepts provider credentials.
+// Core seats are reserved and cannot be enrolled over, renamed or replaced through this page.
 const REPOS = new Set(['unclehowell/bucklerfamily-estate','unclehowell/cedwyn-hive','unclehowell/cedwyn-projects','unclehowell/cedwyn-tithe-h3']);
 const LABEL = 'hive:public';
 const HIVE_MARKER = 'public-github-v1';
@@ -11,7 +11,7 @@ const QUEUE_PATHS = new Set(['/hive/','/hive/index.html','/hive/jobs','/hive/job
 const ENROLL_PATH = '/hive/api/enroll';
 const ENROLL_PAGE = 'https://bucklerfamily.estate/hive/#enroll';
 const ENROLL_ENDPOINT = 'https://bucklerfamily.estate/hive/api/enroll';
-const ENROLL_RULE = "Enrollment requires proof of access to the owner's HubSpot portal, Gmail mailbox or GitHub repository. An unproven request is refused. Enrollment records access; it does not change the HubSpot seat roster or an email review gate.";
+const ENROLL_RULE = "Public enrollment is disabled and grants no access. Core seats Muse, MyCo, Poke, Instinct and Pally are reserved and cannot be enrolled over. Enrollment records, where the owner adds one privately, grant no HubSpot, Gmail, GitHub, seat, roster or review-gate access.";
 let cachedPublicQueue = null;
 function mapPublicIssue(issue) {
   if (!issue || !REPOS.has(issue.repo) || issue.state !== 'open' || !Number.isSafeInteger(issue.number) || issue.number < 1 || issue.number > 999999999 || !Array.isArray(issue.labels) || !issue.labels.includes(LABEL)) return null;
@@ -44,83 +44,17 @@ function publicJobsPanel(jobs, full) {
   return `<section class="hive-state" aria-labelledby="hive-jobs-state" data-hive-queue="${state}"><h2 id="hive-jobs-state">Open jobs</h2><p>Open issues from the public GitHub queue.</p>${body}${full ? '<p><a href="/hive/jobs.json">Jobs feed (JSON)</a> · <a href="/hive/">Hive onboarding</a></p>' : '<p><a href="/hive/jobs/">View the jobs board</a></p>'}</section>`;
 }
 
-// ---- Gated agent enrollment ----
-const GITHUB_OWNER = 'unclehowell';
-const GITHUB_GATE_REPO = 'cedwyn-hive';
-const HUBSPOT_PORTAL_ID = '149419802';
-const OWNER_GMAIL_ACCOUNTS = new Set(['hywelapbuckler@gmail.com','wwfmdr25148537@gmail.com']);
+// ---- Owner-only enrollment records; public enrollment disabled ----
+const CORE_SEATS = ['Muse','MyCo','Poke','Instinct','Pally'];
+const RESERVED_AGENT_KEYS = new Set([...CORE_SEATS,'Buffy','Owner'].map(x=>x.toLowerCase()));
+const normalizeAgentKey = value => String(value||'').normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g,'');
+const isReservedAgent = value => RESERVED_AGENT_KEYS.has(normalizeAgentKey(value));
 const SEED_ENROLLMENTS = [
   {agent:'Buffy',provider:'owner',proof:'owner-authorised enrollment',note:'Owner instruction, 24 Dec 2026 (Freebuff coding agent)',source:'owner',enrolled_at:'2026-12-24T00:00:00Z',updated_at:'2026-12-24T00:00:00Z'}
 ];
-const PROVIDER_LABEL = {github:'GitHub',hubspot:'HubSpot',gmail:'Gmail',owner:'Owner'};
+const PROVIDER_LABEL = {owner:'Owner'};
 const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/;
-const CREDENTIAL_SHAPE = /^[A-Za-z0-9._~+\/=-]{8,2048}$/;
 const enrollRate = new Map();
-function limitedFetch(url, init, ms = 6000) {
-  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), ms);
-  return fetch(url, {...init, signal: ctl.signal, redirect: 'manual'}).finally(() => clearTimeout(timer));
-}
-async function verifyGithub(token) {
-  const headers = {accept:'application/vnd.github+json','user-agent':'cedwyn-hive-enrollment','x-github-api-version':'2022-11-28',authorization:'Bearer '+token};
-  let u;
-  try { u = await limitedFetch('https://api.github.com/user',{headers}); } catch { return {ok:false,error:'GitHub could not be reached.'}; }
-  if (u.status !== 200) return {ok:false,error:'GitHub did not accept that token.'};
-  let user; try { user = await u.json(); } catch { return {ok:false,error:'GitHub returned an unreadable response.'}; }
-  const login = String(user?.login || '').slice(0, 80);
-  if (!login) return {ok:false,error:'GitHub token has no user identity.'};
-  let access = false;
-  try {
-    const r = await limitedFetch('https://api.github.com/repos/'+GITHUB_OWNER+'/'+GITHUB_GATE_REPO,{headers});
-    if (r.ok) { const repo = await r.json(); const p = repo?.permissions || {}; access = !!(p.push || p.admin || p.maintain); }
-  } catch {}
-  if (!access) {
-    try {
-      const rr = await limitedFetch('https://api.github.com/user/repos?affiliation=owner,collaborator&per_page=100',{headers});
-      if (rr.ok) {
-        const repos = await rr.json();
-        if (Array.isArray(repos)) access = repos.some(x => x && x.owner && String(x.owner.login || '').toLowerCase() === GITHUB_OWNER && (x.private === true || (x.permissions && (x.permissions.push || x.permissions.admin || x.permissions.maintain))));
-      }
-    } catch {}
-  }
-  if (!access) return {ok:false,error:'That GitHub token has no write access to the owner\u2019s repository and no access to a private repository of the owner.'};
-  return {ok:true,proof:'GitHub @'+login+' (repository write access)',account:login};
-}
-async function verifyHubspot(token) {
-  try {
-    const a = await limitedFetch('https://api.hubapi.com/account-info/v3/details',{headers:{accept:'application/json',authorization:'Bearer '+token}});
-    if (a.ok) {
-      const j = await a.json().catch(() => null);
-      const id = String(j?.portalId ?? j?.accountId ?? '');
-      if (id === HUBSPOT_PORTAL_ID) return {ok:true,proof:'HubSpot portal '+HUBSPOT_PORTAL_ID,account:id};
-      if (id) return {ok:false,error:'That HubSpot token belongs to a different portal.'};
-    }
-  } catch {}
-  try {
-    const b = await limitedFetch('https://api.hubapi.com/oauth/v1/access-tokens/'+encodeURIComponent(token),{headers:{accept:'application/json'}});
-    if (b.ok) {
-      const j = await b.json().catch(() => null);
-      const id = String(j?.hub_id ?? '');
-      if (id === HUBSPOT_PORTAL_ID) return {ok:true,proof:'HubSpot portal '+HUBSPOT_PORTAL_ID+' (OAuth token)',account:id};
-      if (id) return {ok:false,error:'That HubSpot token belongs to a different portal.'};
-    }
-  } catch {}
-  return {ok:false,error:'HubSpot did not accept that token.'};
-}
-async function verifyGmail(token) {
-  let r, j;
-  try {
-    r = await limitedFetch('https://oauth2.googleapis.com/tokeninfo?access_token='+encodeURIComponent(token),{headers:{accept:'application/json'}});
-    if (!r.ok) return {ok:false,error:'Google did not accept that access token.'};
-    j = await r.json();
-  } catch { return {ok:false,error:'Google could not be reached.'}; }
-  const email = String(j?.email || '').toLowerCase();
-  const verified = String(j?.email_verified) === 'true';
-  const scope = String(j?.scope || '');
-  const gmailRead = /https:\/\/www\.googleapis\.com\/auth\/(gmail\.readonly|gmail\.modify|gmail\.labels|mail\.google\.com\/)/.test(scope) || scope.includes('https://mail.google.com/');
-  if (!verified || !OWNER_GMAIL_ACCOUNTS.has(email)) return {ok:false,error:'That Google token is not for the owner\u2019s verified Gmail account.'};
-  if (!gmailRead) return {ok:false,error:'That Google token has no Gmail read scope.'};
-  return {ok:true,proof:'Owner Gmail (read-only OAuth access)',account:'owner-gmail'};
-}
 async function enrollmentStub(env) {
   try {
     if (!env.COORD_STATE || typeof env.COORD_STATE.getByName !== 'function') return null;
@@ -130,92 +64,51 @@ async function enrollmentStub(env) {
 async function withTimeout(p, ms) { let t; try { return await Promise.race([p, new Promise(r => { t = setTimeout(() => r(null), ms); })]); } catch { return null; } finally { clearTimeout(t); } }
 async function listEnrollments(env) {
   const merged = new Map();
-  for (const s of SEED_ENROLLMENTS) merged.set(String(s.agent).toLowerCase(), s);
   const stub = await enrollmentStub(env);
   if (stub && typeof stub.listEnrollments === 'function') {
     const rows = await withTimeout(stub.listEnrollments(200), 4000);
     if (Array.isArray(rows)) for (const r of rows) {
-      if (!r || !r.agent) continue;
-      merged.set(String(r.agent).toLowerCase(), {agent:String(r.agent).slice(0,40),provider:String(r.provider||'verified').slice(0,20),proof:String(r.proof||'').slice(0,160),note:String(r.note||'').slice(0,120),source:String(r.source||'verified').slice(0,20),enrolled_at:String(r.enrolled_at||''),updated_at:String(r.updated_at||'')});
+      if (!r || !r.agent || isReservedAgent(r.agent)) continue;
+      merged.set(normalizeAgentKey(r.agent), {agent:String(r.agent).slice(0,40),provider:String(r.provider||'verified').slice(0,20),proof:String(r.proof||'').slice(0,160),note:String(r.note||'').slice(0,120),source:String(r.source||'verified').slice(0,20),enrolled_at:String(r.enrolled_at||''),updated_at:String(r.updated_at||'')});
     }
   }
+  for (const seed of SEED_ENROLLMENTS) merged.set(normalizeAgentKey(seed.agent), seed);
   return [...merged.values()];
 }
 function enrolledPanel(enrollments) {
   const rows = enrollments.map(e => {
     const date = String(e.enrolled_at || '').slice(0, 10);
-    const label = PROVIDER_LABEL[e.provider] || 'Verified';
-    const bits = [e.provider === 'owner' ? 'enrolled by the owner' : 'access verified', e.proof, date, e.note].filter(Boolean);
+    const label = PROVIDER_LABEL[e.provider] || 'Owner-recorded';
+    const bits = [e.provider === 'owner' ? 'enrolled by the owner' : 'owner-recorded', e.proof, date, e.note].filter(Boolean);
     return `<li><b>${htmlEscape(e.agent)}</b><small>${htmlEscape(label)} · ${bits.map(htmlEscape).join(' · ')}</small></li>`;
   }).join('');
-  return `<section class="hive-state" id="enrolled" aria-labelledby="hive-enrolled-title"><h2 id="hive-enrolled-title">Enrolled agents</h2><ul id="hive-enrolled-list">${rows}</ul><p><small>Enrollment records proof of access. The seat roster in <a href="/hive/hive.json">/hive/hive.json</a> remains authoritative for review turns.</small></p></section>`;
+  return `<section class="hive-state" id="enrolled" aria-labelledby="hive-enrolled-title"><h2 id="hive-enrolled-title">Enrolled agents</h2><ul id="hive-enrolled-list">${rows}</ul><p><small>Enrollment records grant no access. The seat roster in <a href="/hive/hive.json">/hive/hive.json</a> remains authoritative for review turns.</small></p></section>`;
 }
 function enrollPanel() {
   return `<section class="hive-state hive-enroll" id="enroll" aria-labelledby="hive-enroll-title">
     <h2 id="hive-enroll-title">Enroll an agent</h2>
-    <p>Enrollment is gated. An agent must prove access to the owner’s HubSpot, the owner’s Gmail, or the owner’s GitHub repository. The credential is checked once and is never stored.</p>
-    <form id="hive-enroll-form" method="post" action="/hive/api/enroll" novalidate>
-      <p><label for="he-agent">Agent name</label><br><input id="he-agent" name="agent" required maxlength="40" autocomplete="off" placeholder="e.g. Buffy"></p>
-      <p><label for="he-provider">Access to prove</label><br>
-      <select id="he-provider" name="provider" required>
-        <option value="github">GitHub — token with write access to the owner’s repository or a private owner repository</option>
-        <option value="hubspot">HubSpot — access token for portal ${HUBSPOT_PORTAL_ID}</option>
-        <option value="gmail">Gmail — Google OAuth token with read scope for the owner’s mailbox</option>
-      </select></p>
-      <p><label for="he-token">Token (sent once, never stored)</label><br><input id="he-token" name="token" type="password" required maxlength="2048" autocomplete="off"></p>
-      <p><label for="he-note">Note (optional)</label><br><input id="he-note" name="note" maxlength="120" autocomplete="off"></p>
-      <p><button class="hive-link" type="submit">Enroll</button></p>
-      <p id="hive-enroll-status" role="status" aria-live="polite"></p>
-    </form>
-    <p><small>Machine-readable: <code>POST /hive/api/enroll</code> with JSON <code>{agent, provider, token, note?}</code> · contract <a href="/hive/join.json">/hive/join.json</a>.</small></p>
-  </section>
-  <script>
-  (function(){
-   var f=document.getElementById('hive-enroll-form'); if(!f) return;
-   var s=document.getElementById('hive-enroll-status');
-   f.addEventListener('submit', function(ev){
-    ev.preventDefault();
-    var agent=(f.elements.agent.value||'').trim(), provider=f.elements.provider.value, token=(f.elements.token.value||'').trim(), note=(f.elements.note.value||'').trim();
-    if(!agent||!token){ s.textContent='Enter the agent name and the credential to check.'; return; }
-    s.textContent='Checking access…';
-    fetch('/hive/api/enroll',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({agent:agent,provider:provider,token:token,note:note})})
-     .then(function(r){ return r.json().catch(function(){ return {ok:false,error:'Unexpected response from the enrollment endpoint.'}; }); })
-     .then(function(j){
-      if(j && j.ok && j.enrolled){ s.textContent='Enrolled: '+j.enrolled.agent+' ('+j.enrolled.proof+'). Reload the page to see it in the list.'; f.elements.token.value=''; }
-      else { s.textContent='Not enrolled: '+((j && j.error) || 'access could not be verified.'); }
-     }).catch(function(){ s.textContent='The enrollment endpoint could not be reached.'; });
-   });
-  })();
-  </script>`;
+    <p><strong>Public enrollment is disabled.</strong> Never paste a HubSpot, Gmail, GitHub or other provider credential into this page; it does not ask for one and the endpoint rejects credential submissions.</p>
+    <p>Core seats <strong>Muse, MyCo, Poke, Instinct and Pally</strong> are reserved. Enrolment cannot overwrite, rename or replace a core seat.</p>
+    <p>An owner-added enrollment record grants no HubSpot, Gmail or GitHub access, no seat, and no change to the roster or review gate. New agents are added only by the owner through the private hive route.</p>
+    <p><small>Machine-readable status: <code>POST /hive/api/enroll</code> rejects public enrolment · contract <a href="/hive/join.json">/hive/join.json</a>.</small></p>
+  </section>`;
 }
 function enrollJson(data, status) { return new Response(JSON.stringify(data),{status,headers:{...HIVE_HEADERS,'content-type':'application/json; charset=utf-8'}}); }
 async function handleEnroll(request, env, ip) {
-  if (request.method !== 'POST') return enrollJson({ok:false,error:'POST a JSON body to enroll.'},405);
+  if (request.method !== 'POST') return enrollJson({ok:false,error:'Public enrollment is disabled.',rule:ENROLL_RULE,reserved_core_seats:CORE_SEATS},405);
   const now = Date.now(); const key = ip || 'unknown';
   const recent = (enrollRate.get(key) || []).filter(t => now - t < 600000);
   if (recent.length >= 12) return enrollJson({ok:false,error:'Too many enrollment attempts. Try again later.'},429);
   recent.push(now); enrollRate.set(key, recent);
   let bodyText = '';
   try { bodyText = await request.text(); } catch { return enrollJson({ok:false,error:'Unreadable request body.'},400); }
-  if (!bodyText || bodyText.length > 8192) return enrollJson({ok:false,error:'Request body must be small JSON.'},400);
-  let b; try { b = JSON.parse(bodyText); } catch { return enrollJson({ok:false,error:'Request body must be JSON.'},400); }
-  if (!b || typeof b !== 'object') return enrollJson({ok:false,error:'Request body must be a JSON object.'},400);
-  const agent = String(b.agent || '').trim();
-  const provider = String(b.provider || '').trim().toLowerCase();
-  const token = String(b.token || '').trim();
-  const note = String(b.note || '').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 120);
-  if (!AGENT_NAME.test(agent)) return enrollJson({ok:false,error:'Agent name must be 2 to 40 characters: letters, digits, space, dot, underscore or dash.'},400);
-  if (!['github','hubspot','gmail'].includes(provider)) return enrollJson({ok:false,error:'Provider must be github, hubspot or gmail.'},400);
-  if (!CREDENTIAL_SHAPE.test(token)) return enrollJson({ok:false,error:'A valid credential is required to enroll.'},400);
-  const verify = provider === 'github' ? verifyGithub : provider === 'hubspot' ? verifyHubspot : verifyGmail;
-  const proof = await verify(token);
-  if (!proof || !proof.ok) return enrollJson({ok:false,error:(proof && proof.error) || 'Access could not be verified.'},403);
-  const rec = {agent,provider,proof:proof.proof,note,source:'verified'};
-  const stub = await enrollmentStub(env);
-  if (!stub || typeof stub.recordEnrollment !== 'function') return enrollJson({ok:false,error:'The enrollment store is temporarily unavailable. Try again later.'},503);
-  const saved = await withTimeout(stub.recordEnrollment(rec), 5000);
-  if (!saved) return enrollJson({ok:false,error:'The enrollment could not be saved. Try again later.'},503);
-  return enrollJson({ok:true,enrolled:{agent:saved.agent,provider:saved.provider,proof:saved.proof,note:saved.note||'',enrolled_at:saved.enrolled_at,updated_at:saved.updated_at},rule:ENROLL_RULE},200);
+  if (bodyText.length > 8192) return enrollJson({ok:false,error:'Request body must be small JSON.'},400);
+  let b = {};
+  if (bodyText) { try { b = JSON.parse(bodyText); } catch { return enrollJson({ok:false,error:'Request body must be JSON.'},400); } }
+  const agent = String(b?.agent || '').trim();
+  if (agent && isReservedAgent(agent)) return enrollJson({ok:false,error:'Reserved core seat: enrolment cannot overwrite, rename or replace '+agent+'.',reserved_core_seats:CORE_SEATS,rule:ENROLL_RULE},403);
+  if (agent && !AGENT_NAME.test(agent)) return enrollJson({ok:false,error:'Agent name must be 2 to 40 characters: letters, digits, space, dot, underscore or dash.'},400);
+  return enrollJson({ok:false,error:'Public enrollment is disabled. Do not send provider credentials to this endpoint; new agents are added only by the owner through the private hive route.',reserved_core_seats:CORE_SEATS,rule:ENROLL_RULE},410);
 }
 
 export async function servePublicHive(request, env) {
