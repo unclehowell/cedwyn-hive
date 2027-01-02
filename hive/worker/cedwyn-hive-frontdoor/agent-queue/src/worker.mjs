@@ -8,6 +8,10 @@ function unpack(x){
  if(!x||!Array.isArray(x.repos)||!Array.isArray(x.scopes))throw new Fault(-32003,'Invalid private caller');
  return {...x,scopes:new Set(x.scopes),peers:new Set(x.peers),acceptFrom:new Set(x.acceptFrom)};
 }
+// Locked partition (1 Jan 2027, 0.5.0): core seats and owner-seed names cannot be written to the
+// enrollment store, and only owner-added records are accepted. No credential proof is stored.
+const LOCKED_AGENT_KEYS=new Set(['muse','myco','poke','instinct','pally','buffy','owner']);
+const enrollmentAgentKey=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g,'');
 export class EstateQueueState extends DurableObject {
  constructor(ctx,env){
   super(ctx,env);
@@ -17,11 +21,13 @@ export class EstateQueueState extends DurableObject {
  async recordEnrollment(rec){
   const db=this.store;
   const at=new Date().toISOString();
-  const agent=String(rec?.agent||'').slice(0,60);
-  const provider=String(rec?.provider||'').slice(0,20);
+  const agent=String(rec?.agent||'').trim().slice(0,60);
+  if(!agent||LOCKED_AGENT_KEYS.has(enrollmentAgentKey(agent)))throw new Error('Locked partition: this agent name cannot be written to the enrollment store.');
+  const provider=String(rec?.provider||'owner').slice(0,20).toLowerCase();
+  const source=String(rec?.source||'owner').slice(0,20).toLowerCase();
+  if(provider!=='owner'||source!=='owner')throw new Error('Locked partition: only owner-added records are accepted; provider credentials are never stored.');
   const proof=String(rec?.proof||'').slice(0,160);
   const note=String(rec?.note||'').slice(0,160);
-  const source=String(rec?.source||'verified').slice(0,20);
   const existing=db.prepare('SELECT enrolled_at FROM hive_enrollments WHERE agent=?').bind(agent).all().results[0];
   const enrolled_at=existing?.enrolled_at||at;
   db.prepare('INSERT INTO hive_enrollments(agent,provider,proof,note,source,enrolled_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(agent) DO UPDATE SET provider=excluded.provider,proof=excluded.proof,note=excluded.note,source=excluded.source,updated_at=excluded.updated_at').bind(agent,provider,proof,note,source,enrolled_at,at).run();
@@ -29,7 +35,8 @@ export class EstateQueueState extends DurableObject {
  }
  async listEnrollments(limit){
   const n=Math.max(1,Math.min(200,Number(limit)||200));
-  return this.store.prepare('SELECT agent,provider,proof,note,source,enrolled_at,updated_at FROM hive_enrollments ORDER BY enrolled_at ASC, agent ASC LIMIT ?').bind(n).all().results||[];
+  const rows=this.store.prepare('SELECT agent,provider,proof,note,source,enrolled_at,updated_at FROM hive_enrollments ORDER BY enrolled_at ASC, agent ASC LIMIT ?').bind(n).all().results||[];
+  return rows.filter(r=>r&&r.agent&&!LOCKED_AGENT_KEYS.has(enrollmentAgentKey(r.agent)));
  }
  async perform(name,args,identity){
   try{return {ok:true,result:await run(name,args,unpack(identity),{...this.env,STORE:this.store})};}
